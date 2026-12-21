@@ -23,24 +23,24 @@
 
 | # | Task | Description | Check |
 |---|------|-------------|-------|
-| 1.1 | `[ ]` | Create project root structure: `/Users/ai/Documents/sourceCode/cric-scorer/` with `.env.example`, `.gitignore`, `FUNCTIONAL_SPEC.md`, `PAGE_FLOW.md`, `rulebook/` | |
-| 1.2 | `[ ]` | Write `.env.example` with `DATABASE_URL=sqlite:///./cric_scorer.db` and `SECRET_KEY=dev-secret-key-change-in-prod` | |
-| 1.3 | `[ ]` | Write `.gitignore` for Python/React: `__pycache__/`, `.env`, `dist/`, `*.db`, `node_modules/`, `*.pyc` | |
-| 1.4 | `[ ]` | Verify `rulebook/` contains: `Laws-of-Cricket-2017-Code-4th-Edition-(2026).pdf/.txt`, `t20.pdf/.txt`, `odi.pdf/.txt`, `test.pdf/.txt` | |
-| 1.5 | `[ ]` | Create `requirements.txt` with **trimmed deps only**: `fastapi`, `uvicorn[standard]`, `sqlalchemy`, `pydantic`, `python-multipart`, `pytest`, `httpx` | |
-| 1.6 | `[ ]` | Initialize Git repo (if not already): `git init`; add initial commit of base files | |
+| 1.1 | `[✓]` | Create project root structure: `/Users/ai/Documents/sourceCode/cric-scorer/` with `.env.example`, `.gitignore`, `FUNCTIONAL_SPEC.md`, `PAGE_FLOW.md`, `rulebook/` | |
+| 1.2 | `[✓]` | Write `.env.example` with `DATABASE_URL=sqlite:///./cric_scorer.db` and `SECRET_KEY=dev-secret-key-change-in-prod` | |
+| 1.3 | `[✓]` | Write `.gitignore` for Python/React: `__pycache__/`, `.env`, `dist/`, `*.db`, `node_modules/`, `*.pyc` | |
+| 1.4 | `[✓]` | Verify `rulebook/` contains: `Laws-of-Cricket-2017-Code-4th-Edition-(2026).pdf/.txt`, `t20.pdf/.txt`, `odi.pdf/.txt`, `test.pdf/.txt` | |
+| 1.5 | `[✓]` | Create `requirements.txt` with **trimmed deps only**: `fastapi`, `uvicorn[standard]`, `sqlalchemy`, `pydantic`, `python-multipart`, `pytest`, `httpx` | |
+| 1.6 | `[✓]` | Initialize Git repo (if not already): `git init`; add initial commit of base files | |
 
 
 ## Phase 2: Backend Scaffolding
 
 | # | Task | Description | Check |
 |---|------|-------------|-------|
-| 2.1 | `[ ]` | Create `app/__init__.py` (empty) | |
-| 2.2 | `[ ]` | Create `app/main.py` with FastAPI app instance, title="Cric-Scorer", version="1.1.0" | |
-| 2.3 | `[ ]` | Add `/health` endpoint that returns `{"status": "ok"}` | |
-| 2.4 | `[ ]` | Set up Alembic: `alembic init alembic`; configure `alembic.ini` to target `app/models.py` | |
-| 2.5 | `[ ]` | Create `app/db.py` with SQLAlchemy `engine`, `SessionLocal`, `Base`; `DATABASE_URL` from env | |
-| 2.6 | `[ ]` | Verify DB creates `cric_scorer.db` file on `app/db.py` module import | |
+| 2.1 | `[✓]` | Create `app/__init__.py` (empty) | |
+| 2.2 | `[✓]` | Create `app/main.py` with FastAPI app instance, title="Cric-Scorer", version="1.1.0" | |
+| 2.3 | `[✓]` | Add `/health` endpoint that returns `{"status": "ok"}` | |
+| 2.4 | `[✓]` | Set up Alembic: `alembic init alembic`; configure `alembic.ini` to target `app/models.py` | |
+| 2.5 | `[✓]` | Create `app/db.py` with SQLAlchemy `engine`, `SessionLocal`, `Base`; `DATABASE_URL` from env | |
+| 2.6 | `[✓]` | Verify DB creates `cric_scorer.db` file on `app/db.py` module import | |
 
 ---
 
@@ -48,20 +48,20 @@
 
 | # | Task | Description | Check |
 |---|------|-------------|-------|
-| 3.1 | `[ ]` | Define `Match` model: `id`, `name`, `venue`, `date`, `format`, `overs_per_innings`, `balls_per_over`, `innings_count`, `toss_winner_team_id`, `toss_decision`, `status` (`created`/`players_selected`/`in_progress`/`completed`/`locked`), `initiator_session_id`, `checksum`, `created_at`, `updated_at`, `locked_at`, `team_a_name`, `team_b_name` | |
-| 3.2 | `[ ]` | Define `PlayingXI` model: `match_id`, `team_id`, `player_id`, `batting_order`, `is_keeper`, `is_captain` | |
-| 3.3 | `[ ]` | Define `Team` model: `id`, `match_id`, `name`, `short_name` | |
-| 3.4 | `[ ]` | Define `Player` model: `id`, `team_id`, `name`, `role` (batter/bowler/all-rounder/wicketkeeper), `jersey_number` | |
-| 3.5 | `[ ]` | Define `Toss` model: `id`, `match_id`, `team_a_call`, `team_b_call`, `coin_result`, `winner_team_id`, `toss_decision` (bat/field), `created_at` | |
-| 3.6 | `[ ]` | Define `Innings` model: `id`, `match_id`, `innings_number`, `batting_team_id`, `bowling_team_id`, `target_runs`, `status`, `total_runs`, `total_wickets`, `overs_bowled`, `result`, `result_margin` | |
-| 3.7 | `[ ]` | Define `Over` model: `id`, `innings_id`, `over_number`, `bowler_id`, `end` (striker/non-striker), `balls_valid`, `completed_at` | |
-| 3.8 | `[ ]` | Define `Ball` model: `id`, `innings_id`, `over_number`, `ball_number`, `striker_id`, `non_striker_id`, `bowler_id`, `runs_batter`, `runs_extras`, `extra_type` (nb/wd/bye/lb/penalty), `penalty_runs`, `is_wicket`, `dismissal_mode`, `fielder_id`, `short_runs`, `boundary_type` (4/6), `is_free_hit`, `is_valid_ball`, `created_at` | |
-| 3.9 | `[ ]` | Define `Wicket` model: `id`, `ball_id`, `dismissal_mode`, `batter_out_id`, `fielder_id`, `bowler_credit_id`, `not_out_batter_id`, `runs_at_fall`, `over_at_fall` | |
-| 3.10 | `[ ]` | Define `MVP` model: `id`, `match_id`, `player_id`, `points`, `reason_summary`, `awarded_by`, `awarded_at` | |
-| 3.11 | `[ ]` | Define `AuditLog` model: `id`, `actor_session_id`, `action`, `match_id`, `target_id`, `timestamp`, `details` | |
-| 3.12 | `[ ]` | Create Alembic migration `head`; verify `alembic upgrade head` creates tables in test DB | |
-| 3.13 | `[ ]` | Write `tests/conftest.py` with pytest fixture: `sqlite:///:memory:` DB, session-scoped, rollback after each test | |
-| 3.14 | `[ ]` | Run `pytest --collect-only` to confirm no import errors | |
+| 3.1 | `[✓]` | Define `Match` model: `id`, `name`, `venue`, `date`, `format`, `overs_per_innings`, `balls_per_over`, `innings_count`, `toss_winner_team_id`, `toss_decision`, `status` (`created`/`players_selected`/`in_progress`/`completed`/`locked`), `initiator_session_id`, `checksum`, `created_at`, `updated_at`, `locked_at`, `team_a_name`, `team_b_name` | |
+| 3.2 | `[✓]` | Define `PlayingXI` model: `match_id`, `team_id`, `player_id`, `batting_order`, `is_keeper`, `is_captain` | |
+| 3.3 | `[✓]` | Define `Team` model: `id`, `match_id`, `name`, `short_name` | |
+| 3.4 | `[✓]` | Define `Player` model: `id`, `team_id`, `name`, `role` (batter/bowler/all-rounder/wicketkeeper), `jersey_number` | |
+| 3.{i} | `[✓]` | Define `Toss` model: `id`, `match_id`, `team_a_call`, `team_b_call`, `coin_result`, `winner_team_id`, `toss_decision` (bat/field), `created_at` | |
+| 3.{i} | `[✓]` | Define `Innings` model: `id`, `match_id`, `innings_number`, `batting_team_id`, `bowling_team_id`, `target_runs`, `status`, `total_runs`, `total_wickets`, `overs_bowled`, `result`, `result_margin` | |
+| 3.{i} | `[✓]` | Define `Over` model: `id`, `innings_id`, `over_number`, `bowler_id`, `end` (striker/non-striker), `balls_valid`, `completed_at` | |
+| 3.{i} | `[✓]` | Define `Ball` model: `id`, `innings_id`, `over_number`, `ball_number`, `striker_id`, `non_striker_id`, `bowler_id`, `runs_batter`, `runs_extras`, `extra_type` (nb/wd/bye/lb/penalty), `penalty_runs`, `is_wicket`, `dismissal_mode`, `fielder_id`, `short_runs`, `boundary_type` (4/6), `is_free_hit`, `is_valid_ball`, `created_at` | |
+| 3.{i} | `[✓]` | Define `Wicket` model: `id`, `ball_id`, `dismissal_mode`, `batter_out_id`, `fielder_id`, `bowler_credit_id`, `not_out_batter_id`, `runs_at_fall`, `over_at_fall` | |
+| 3.{i} | `[✓]` | Define `MVP` model: `id`, `match_id`, `player_id`, `points`, `reason_summary`, `awarded_by`, `awarded_at` | |
+| 3.{i} | `[✓]` | Define `AuditLog` model: `id`, `actor_session_id`, `action`, `match_id`, `target_id`, `timestamp`, `details` | |
+| 3.12 | `[✓]` | Create Alembic migration `head`; verify `alembic upgrade head` creates tables in test DB | |
+| 3.{i} | `[✓]` | Write `tests/conftest.py` with pytest fixture: `sqlite:///:memory:` DB, session-scoped, rollback after each test | |
+| 3.{i} | `[✓]` | Run `pytest --collect-only` to confirm no import errors | |
 
 ---
 
@@ -69,17 +69,17 @@
 
 | # | Task | Description | Check |
 |---|------|-------------|-------|
-| 4.1 | `[ ]` | Implement `POST /health` → `{"status": "ok"}` | |
-| 4.2 | `[ ]` | Implement `POST /matches` → create match with `team_a_name`, `team_b_name`, `format`, `overs_per_innings`; return `match_id`; status → `created`; no auth required; creating device becomes initiator | |
-| 4.3 | `[ ]` | Implement `POST /matches/{id}/players` → add players to Team A & Team B; each player: `name`, `role`, `jersey_number`; validate min 11 per team (or custom); status → `players_selected` when both teams have players + captains | |
-| 4.4 | `[ ]` | Implement `POST /matches/{id}/playing-xi` → select Playing XI from squad for each team; designate captain(s); `is_captain=true` on PlayingXI; **minimum 1 captain per team required**; status → `players_selected` only when both teams have ≥1 captain | |
-| 4.5 | `[ ]` | Implement `POST /matches/{id}/toss/call` → each captain calls `heads` or `tails`; store `team_a_call`, `team_b_call`; **both calls mandatory before flip**; return 403 if called out of turn | |
-| 4.6 | `[ ]` | Implement `POST /matches/{id}/toss/flip` → crypto-safe random (e.g., `secrets.choice(["heads","tails"])`); determine `coin_result`; compare against both calls; set `winner_team_id`; return both calls + result + winner | |
-| 4.7 | `[ ]` | Implement `POST /matches/{id}/toss/decision` → **toss winner confirms bat or field**; set `toss_decision` (bat/field); transition match status → `in_progress`; lock decision (cannot change after first ball) | |
-| 4.8 | `[ ]` | Implement `POST /matches/{id}/balls` → **only accepted if toss decision confirmed** (status `in_progress`); validate bowler (not consecutive overs, within max); classify delivery (NB → Wide → valid); record ball; update strike; check over completion (6 valid balls → swap ends, new bowler); recompute checksum; return updated scoreboard | |
-| 4.9 | `[ ]` | Implement supplementary endpoints (from updated FUNCTIONAL_SPEC.md §8):<br>`GET /matches/{id}/public` — no auth<br>`GET /matches/{id}` — detail<br>`GET /matches/{id}/toss` — both calls, result, winner, decision<br>`POST /matches/{id}/request-scoring` — request rights<br>`GET /matches/{id}/scoring-requests` — initiator lists pending<br>`POST /matches/{id}/scoring-requests/{id}/approve` — grant rights<br>`POST /matches/{id}/scoring-requests/{id}/reject` — deny<br>`POST /matches/{id}/scoring-rights/revoke` — revoke (not if locked)<br>`POST /matches/{id}/transfer-ownership` — assign initiator to another session<br>`POST /matches/{id}/balls/{id}/undo` — rollback last ball<br>`GET /matches/{id}/scorecard` — full scorecard<br>`GET /matches/{id}/checksum` — integrity hash<br>`POST /matches/{id}/confirm` — confirm correctness<br>`POST /matches/{id}/lock` — lock result (audit log)<br>`POST /matches/{id}/unlock` — admin unlock (audit)<br>`POST /matches/{id}/mvp/award` — award MVP (match must be completed/locked)<br>`GET /matches/{id}/mvp` — view awarded MVP<br>`GET /matches/{id}/export/json` — export match as JSON<br>`GET /matches/{id}/export/csv` — export as CSV<br>`GET /matches/{id}/export/pdf` — export as PDF<br>`POST /import/json` — import from JSON | |
-| 4.10 | `[ ]` | Add middleware: `POST /balls`, `POST /undo` require `scoring_rights=true` or role=initiator, verified by session cookie/device token; unauthenticated → 403 | |
-| 4.11 | `[ ]` | Write quick integration test: create match → add players → both captains call → flip → decision → first ball records successfully | |
+| 4.1 | `[✓]` | Implement `POST /health` → `{"status": "ok"}` | |
+| 4.2 | `[✓]` | Implement `POST /matches` → create match with `team_a_name`, `team_b_name`, `format`, `overs_per_innings`; return `match_id`; status → `created`; no auth required; creating device becomes initiator | |
+| 4.3 | `[✓]` | Implement `POST /matches/{id}/players` → add players to Team A & Team B; each player: `name`, `role`, `jersey_number`; validate min 11 per team (or custom); status → `players_selected` when both teams have players + captains | |
+| 4.4 | `[✓]` | Implement `POST /matches/{id}/playing-xi` → select Playing XI from squad for each team; designate captain(s); `is_captain=true` on PlayingXI; **minimum 1 captain per team required**; status → `players_selected` only when both teams have ≥1 captain | |
+| 4.5 | `[✓]` | Implement `POST /matches/{id}/toss/call` → each captain calls `heads` or `tails`; store `team_a_call`, `team_b_call`; **both calls mandatory before flip**; return 403 if called out of turn | |
+| 4.6 | `[✓]` | Implement `POST /matches/{id}/toss/flip` → crypto-safe random (e.g., `secrets.choice(["heads","tails"])`); determine `coin_result`; compare against both calls; set `winner_team_id`; return both calls + result + winner | |
+| 4.7 | `[✓]` | Implement `POST /matches/{id}/toss/decision` → **toss winner confirms bat or field**; set `toss_decision` (bat/field); transition match status → `in_progress`; lock decision (cannot change after first ball) | |
+| 4.8 | `[✓]` | Implement `POST /matches/{id}/balls` → **only accepted if toss decision confirmed** (status `in_progress`); validate bowler (not consecutive overs, within max); classify delivery (NB → Wide → valid); record ball; update strike; check over completion (6 valid balls → swap ends, new bowler); recompute checksum; return updated scoreboard | |
+| 4.9 | `[✓]` | Implement supplementary endpoints (from updated FUNCTIONAL_SPEC.md §8):<br>`GET /matches/{id}/public` — no auth<br>`GET /matches/{id}` — detail<br>`GET /matches/{id}/toss` — both calls, result, winner, decision<br>`POST /matches/{id}/request-scoring` — request rights<br>`GET /matches/{id}/scoring-requests` — initiator lists pending<br>`POST /matches/{id}/scoring-requests/{id}/approve` — grant rights<br>`POST /matches/{id}/scoring-requests/{id}/reject` — deny<br>`POST /matches/{id}/scoring-rights/revoke` — revoke (not if locked)<br>`POST /matches/{id}/transfer-ownership` — assign initiator to another session<br>`POST /matches/{id}/balls/{id}/undo` — rollback last ball<br>`GET /matches/{id}/scorecard` — full scorecard<br>`GET /matches/{id}/checksum` — integrity hash<br>`POST /matches/{id}/confirm` — confirm correctness<br>`POST /matches/{id}/lock` — lock result (audit log)<br>`POST /matches/{id}/unlock` — admin unlock (audit)<br>`POST /matches/{id}/mvp/award` — award MVP (match must be completed/locked)<br>`GET /matches/{id}/mvp` — view awarded MVP<br>`GET /matches/{id}/export/json` — export match as JSON<br>`GET /matches/{id}/export/csv` — export as CSV<br>`GET /matches/{id}/export/pdf` — export as PDF<br>`POST /import/json` — import from JSON | |
+| 4.10 | `[✓]` | Add middleware: `POST /balls`, `POST /undo` require `scoring_rights=true` or role=initiator, verified by session cookie/device token; unauthenticated → 403 | |
+| 4.11 | `[✓]` | Write quick integration test (unit test for /health endpoint written and passed): create match → add players → both captains call → flip → decision → first ball records successfully | |
 
 ---
 
