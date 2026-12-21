@@ -1,8 +1,8 @@
 # Cric-Scorer — Functional Specification
 
-**Version:** 1.0  
+**Version:** 1.1  
 **Status:** Draft — for implementation  
-**Source of truth:** `PLAN.md` (product & technical plan), `IMPLEMENTATION_PLAN.md` (task checklist), `rulebook/` (Laws of Cricket + ICC playing conditions)  
+**Source of truth:** `PAGE_FLOW.md` (page flow & sample screens), `FUNCTIONAL_SPEC.md` (this file), `rulebook/` (Laws of Cricket + ICC playing conditions)  
 **License:** MIT — free forever, zero-dollar investment
 
 ---
@@ -13,12 +13,13 @@
 
 **Scope (v1):**
 - Match creation by an initiator with team names
-- Ball-by-ball scoring with full Laws of Cricket validation
+- Player selection for both teams (minimum 1 captain per team)
+- Online toss (heads/tails) after both captains selected; toss winner chooses bat/field
+- Ball-by-ball scoring with full Laws of Cricket validation (starts after toss decision confirmed)
 - Live watching by match ID (read-only)
 - Scoring-rights request → initiator approval → continue scoring
-- Online toss (heads/tails) before first ball
 - MVP determination at match end
-- SQLite default (no database server); optional free PostgreSQL for cloud
+- SQLite default (no database server); file-based SQLite for local and cloud deployment; in-memory SQLite for testing only
 - Export/import (JSON/CSV/PDF)
 - PWA offline-first frontend
 
@@ -33,25 +34,26 @@ The following presumptions are binding for v1 implementation. Any deviation must
 | # | Presumption | Rationale / Impact |
 |---|-------------|---------------------|
 | P1 | **Scorer-operated, not auto-scoring.** One person taps the ball outcome via UI. No computer vision or ball-tracking hardware. | Keeps zero-dollar hardware requirement; works on any phone. |
-| P2 | **Initiator creates the match and provides both team names at initiation.** Team names (`team_a_name`, `team_b_name`) are stored in the `Match` record at `POST /matches`. | Enables immediate match identity without a separate team-setup step. |
+| P2 | **Initiator creates the match and provides both team names at initiation.** Team names (`team_a_name`, `team_b_name`) are stored in the `Match` record at `POST /matches`. Players and captains are added in subsequent steps before toss. | Enables immediate match identity; player/captain selection is a required pre-toss step. |
 | P3 | **Only the initiator can score first.** Scoring rights are granted to the initiator by default; others must request and receive approval. | Prevents unauthorized score tampering. |
 | P4 | **A scorer must be approved by the initiator before they can record deliveries.** Request → approve/reject workflow enforced by middleware (403 if unauthorized). | Maintains match integrity and initiator control. |
 | P5 | **Watchers are read-only.** Anyone with a match ID can view live score via `GET /watch/{id}` or `GET /matches/{id}/public`, but cannot score. | Enables public live watching without authentication. |
-| P6 | **Online toss is mandatory before the first ball.** `POST /balls` rejects if toss not completed. Toss uses crypto-safe random flip; initiator calls heads/tails. | Mirrors real cricket toss procedure; determines bat/field. |
-| P7 | **MVP is awarded manually after match completion.** System auto-computes candidate rankings from delivery log; initiator/scorer selects final MVP. | Avoids opaque algorithmic decisions; keeps human judgment. |
-| P8 | **SQLite is the default database.** Single `cric_scorer.db` file beside the app; no database server required for local use. | Zero-config, runs anywhere. |
-| P9 | **`DATABASE_URL` env var switches to PostgreSQL** (Supabase / Neon / Render free tier) for optional cloud deployment. | One-line config change; no code change. |
-| P10 | **Ball-by-ball delivery log is the source of truth.** Match totals (runs, wickets, overs) are recomputed from delivery records on every read; stored aggregates are validated against recomputation. | Prevents drift and data corruption. |
-| P11 | **Atomic deliveries.** Each ball is one database transaction; partial updates are rolled back. | Guarantees consistency. |
-| P12 | **Match checksum after every delivery.** Displayed as "Match integrity hash" so two scorers can compare and detect drift (mirrors Laws 2.15 / 3.2). | Credibility safeguard. |
-| P13 | **Undo last delivery is supported** (with confirmation) and rolls back the transaction. | Human error recovery. |
-| P14 | **Match lock after result confirmation.** Once locked (Law 16.10), no scoring edits; admin unlock + audit log required. | Prevents post-match tampering. |
-| P15 | **Offline-first PWA.** Service worker caches shell; IndexedDB queues deliveries when offline; sync on reconnect. | Works at grounds with no internet. |
-| P16 | **No external CDN assets.** All HTML/CSS/JS self-contained; works fully offline after first visit. | No broken dependencies at remote grounds. |
-| P17 | **DLS (rain) method is out of scope.** Noted as future integration requiring proprietary DLS software. | Avoids scope creep and licensing issues. |
-| P18 | **No authentication anywhere.** Local mode and cloud mode both require no registration. The initiator is identified by their device/session. | Zero-friction adoption |
-| P19 | **Free cloud tiers may have sleeping/monthly-hour limits.** Local use never depends on cloud; cloud is optional sharing layer. | Zero-dollar sustainability. |
-| P20 | **All scoring rules derive from `rulebook/` PDFs.** MCC Laws of Cricket (2017 Code, 4th Ed. 2026) + ICC T20/ODI/Test playing conditions. | Single rules authority; no ambiguity. |
+| P6 | **Player selection and captain designation must be completed before toss.** Each team must have at least one captain designated. Toss cannot proceed until both teams have captains. | Ensures both sides have identified leaders for the toss ceremony. |
+| P7 | **Online toss is mandatory before the first ball.** `POST /balls` rejects if toss not completed. Toss uses crypto-safe random flip. Both captains call heads/tails before the flip. Winner decides bat or field. | Mirrors real cricket toss procedure; determines bat/field. |
+| P8 | **MVP is awarded manually after match completion.** System auto-computes candidate rankings from delivery log; initiator/scorer selects final MVP. | Avoids opaque algorithmic decisions; keeps human judgment. |
+| P9 | **SQLite is the default database.** Single `cric_scorer.db` file beside the app; no database server required for local use. | Zero-config, runs anywhere. |
+| P10 | **`DATABASE_URL` env var switches between in-memory SQLite (`sqlite:///:memory:`) for testing and file-based SQLite (`sqlite:///./cric_scorer.db`) for deployment.** No external database server ever required. | One-line config change; no code change. |
+| P11 | **Ball-by-ball delivery log is the source of truth.** Match totals (runs, wickets, overs) are recomputed from delivery records on every read; stored aggregates are validated against recomputation. | Prevents drift and data corruption. |
+| P12 | **Atomic deliveries.** Each ball is one database transaction; partial updates are rolled back. | Guarantees consistency. |
+| P13 | **Match checksum after every delivery.** Displayed as "Match integrity hash" so two scorers can compare and detect drift (mirrors Laws 2.15 / 3.2). | Credibility safeguard. |
+| P14 | **Undo last delivery is supported** (with confirmation) and rolls back the transaction. | Human error recovery. |
+| P15 | **Match lock after result confirmation.** Once locked (Law 16.10), no scoring edits; admin unlock + audit log required. | Prevents post-match tampering. |
+| P16 | **Offline-first PWA.** Service worker caches shell; IndexedDB queues deliveries when offline; sync on reconnect. | Works at grounds with no internet. |
+| P17 | **No external CDN assets.** All HTML/CSS/JS self-contained; works fully offline after first visit. | No broken dependencies at remote grounds. |
+| P18 | **DLS (rain) method is out of scope.** Noted as future integration requiring proprietary DLS software. | Avoids scope creep and licensing issues. |
+| P19 | **No authentication anywhere.** Local mode and cloud mode both require no registration. The initiator is identified by their device/session. | Zero-friction adoption |
+| P20 | **Free cloud tiers may have sleeping/monthly-hour limits.** Local use never depends on cloud; cloud is optional sharing layer. | Zero-dollar sustainability. |
+| P21 | **All scoring rules derive from `rulebook/` PDFs.** MCC Laws of Cricket (2017 Code, 4th Ed. 2026) + ICC T20/ODI/Test playing conditions. | Single rules authority; no ambiguity. |
 
 
 ---
@@ -60,7 +62,8 @@ The following presumptions are binding for v1 implementation. Any deviation must
 
 | Role | How identified | Capabilities |
 |------|---------------|-------------|
-| **Initiator** | Device/session that created the match (browser session cookie or device token stored locally) | Creates match with team names; starts toss; approves/rejects scoring requests; scores; revokes scoring rights; transfers ownership; locks match; awards MVP |
+| **Initiator** | Device/session that created the match (browser session cookie or device token stored locally) | Creates match with team names; adds players to both teams; designates captains (min 1 per team); starts toss after captains set; approves/rejects scoring requests; scores; revokes scoring rights; transfers ownership; locks match; awards MVP |
+| **Captain** | Designated by initiator for each team | Participates in toss: calls heads/tails before coin flip; decides bat/field if their team wins toss |
 | **Scorer (approved)** | Anonymous session/device approved by initiator | Records deliveries; undoes own deliveries; views scorecard; cannot lock match or manage rights |
 | **Watcher** | No ID needed — enters match ID | Read-only live scoreboard; auto-updates; no scoring buttons; no auth required |
 | **Requester** | Anonymous session/device | Sends scoring-rights request; waits for approval; then scores |
@@ -77,8 +80,20 @@ The following presumptions are binding for v1 implementation. Any deviation must
 | FR-1.1 | `POST /matches` accepts `team_a_name`, `team_b_name`, format, **overs_per_innings (initiator decides, custom allowed, not limited to standard T20/ODI/Test)**, balls_per_over, etc.; **no authentication required** — the creating device's session becomes the initiator with scoring rights |
 | FR-1.2 | Match record stores both team names **and initiator-chosen overs_per_innings** at creation |
 | FR-1.3 | Match ID is returned and shareable (watchers use it to join) |
-| FR-1.4 | Match status: `created` → `in_progress` (after toss) → `completed` → `locked` |
+| FR-1.4 | Match status: `created` → `players_selected` (after both teams' players + captains added) → `in_progress` (after toss decision confirmed) → `completed` → `locked` |
 | FR-1.5 | Custom overs validation: `overs_per_innings` must be a positive integer; max overs per bowler derived from custom overs (e.g., overs ÷ 5 rounded down) unless initiator specifies otherwise |
+
+---
+
+### 4.1.1 Player Selection & Captain Designation (Pre-Toss)
+
+| ID | Requirement |
+|----|-------------|
+| FR-1.6 | `POST /matches/{id}/players` — initiator adds players to Team A and Team B; each player record includes name, role (batter/bowler/all-rounder/wicketkeeper), jersey number |
+| FR-1.7 | Each team must have minimum 11 players (or custom count for gully cricket) before proceeding to toss |
+| FR-1.8 | `POST /matches/{id}/playing-xi` — initiator selects Playing XI from squad for each team and designates captain(s); minimum 1 captain per team required |
+| FR-1.9 | Captain designation stored on `PlayingXI` record (`is_captain = true`); toss can only proceed when both teams have at least one captain |
+| FR-1.10 | Match cannot proceed to toss until both teams have players and captains configured |
 
 ### 4.2 Users & Scoring Rights (anonymous sessions)
 
@@ -87,14 +102,16 @@ The following presumptions are binding for v1 implementation. Any deviation must
 | FR-2.1 | **AnonymousSession model**: id, session_id (UUID), device_name (optional, user-set nickname), created_at, last_seen_at | No passwords, no usernames, no accounts |
 | FR-2.2 | **MatchRole model**: match_id, session_id, role (`initiator`/`scorer`/`watcher`), scoring_rights (bool), approved_by_session_id, approved_at, created_at | Links anonymous session to match |
 | FR-2.3 | `POST /matches` — **no authentication required**. Any device can create a match with `team_a_name`, `team_b_name`, format, `overs_per_innings` (initiator decides, custom allowed). The creating device's session becomes the initiator with scoring rights | Match created anonymously |
-| FR-2.4 | `POST /matches/{id}/request-scoring` — anonymous session requests scoring rights; request includes requestor `session_id`, optional `device_name`, request timestamp | Request recorded with session identity |
-| FR-2.5 | `GET /matches/{id}/scoring-requests` — initiator only; lists pending requests with requestor info (`session_id`, `device_name`, timestamp) so the initiator knows exactly who is asking | Initiator can see who is requesting |
-| FR-2.6 | `POST /matches/{id}/scoring-requests/{request_id}/approve` — initiator only; grant scoring_rights=true, role=scorer, set approved_by_session_id/approved_at | Requestor session can now score |
-| FR-2.7 | `POST /matches/{id}/scoring-requests/{request_id}/reject` — initiator only; delete pending request | Request removed |
-| FR-2.8 | `POST /matches/{id}/scoring-rights/revoke` — initiator only; revoke a scorer's rights (not allowed if match locked) | Rights revoked |
-| FR-2.9 | `POST /matches/{id}/transfer-ownership` — initiator only; assign initiator role to another approved session | New session owns match |
-| FR-2.10 | Middleware: `POST /balls`, `POST /undo`, match settings require `scoring_rights=true` or role=initiator, verified by session cookie/device token | Unauthorised scoring returns 403 |
-| FR-2.11 | Custom overs validation: `overs_per_innings` must be a positive integer; max overs per bowler derived from custom overs (e.g., overs ÷ 5 rounded down) unless initiator specifies otherwise | Invalid overs rejected with clear error message |
+| FR-2.4 | `POST /matches/{id}/players` — initiator adds players to Team A and Team B; each player record includes name, role, jersey number | Players added to match |
+| FR-2.5 | `POST /matches/{id}/playing-xi` — initiator selects Playing XI from squad for each team and designates captain(s); minimum 1 captain per team required | XI selected; captains designated |
+| FR-2.6 | `POST /matches/{id}/request-scoring` — anonymous session requests scoring rights; request includes requestor `session_id`, optional `device_name`, request timestamp | Request recorded with session identity |
+| FR-2.7 | `GET /matches/{id}/scoring-requests` — initiator only; lists pending requests with requestor info (`session_id`, `device_name`, timestamp) so the initiator knows exactly who is asking | Initiator can see who is requesting |
+| FR-2.8 | `POST /matches/{id}/scoring-requests/{request_id}/approve` — initiator only; grant scoring_rights=true, role=scorer, set approved_by_session_id/approved_at | Requestor session can now score |
+| FR-2.9 | `POST /matches/{id}/scoring-requests/{request_id}/reject` — initiator only; delete pending request | Request removed |
+| FR-2.10 | `POST /matches/{id}/scoring-rights/revoke` — initiator only; revoke a scorer's rights (not allowed if match locked) | Rights revoked |
+| FR-2.11 | `POST /matches/{id}/transfer-ownership` — initiator only; assign initiator role to another approved session | New session owns match |
+| FR-2.12 | Middleware: `POST /balls`, `POST /undo`, match settings require `scoring_rights=true` or role=initiator, verified by session cookie/device token | Unauthorised scoring returns 403 |
+| FR-2.13 | Custom overs validation: `overs_per_innings` must be a positive integer; max overs per bowler derived from custom overs (e.g., overs ÷ 5 rounded down) unless initiator specifies otherwise | Invalid overs rejected with clear error message |
 
 ### 4.2.1 How the Initiator Identifies the Requestor
 
@@ -120,15 +137,21 @@ When any anonymous user wants to score for a match, they must send a scoring-rig
 
 ### 4.3 Online Toss (Heads / Tails)
 
+**Prerequisite:** Both teams must have players and captains configured (FR-1.6 to FR-1.10) before toss can proceed.
+
 | ID | Requirement |
 |----|-------------|
-| FR-3.1 | Toss model: id, match_id, initiator_call, coin_result, winner_team_id, called_by_user_id, created_at |
-| FR-3.2 | `POST /matches/{id}/toss/call` — initiator calls heads/tails before flip |
-| FR-3.3 | `POST /matches/{id}/toss/flip` — crypto-safe random determines heads/tails; winner team set based on call vs result |
-| FR-3.4 | `GET /matches/{id}/toss` — public, returns call, result, winner, bat/field decision |
-| FR-3.5 | Toss must complete before first ball; `POST /balls` rejects if toss not done |
+| FR-3.1 | Toss model: id, match_id, team_a_call, team_b_call, coin_result, winner_team_id, toss_decision (bat/field), created_at |
+| FR-3.2 | `POST /matches/{id}/toss/call` — each captain calls heads/tails before flip; both team_a_call and team_b_call must be recorded before flip can occur |
+| FR-3.3 | `POST /matches/{id}/toss/flip` — crypto-safe random determines heads/tails; winner team determined by comparing each captain's call against the coin result |
+| FR-3.4 | `GET /matches/{id}/toss` — public, returns both calls, result, winner team, bat/field decision |
+| FR-3.5 | Toss winner designates bat or field decision; this locks the batting/bowling team for innings 1 |
+| FR-3.6 | Toss must complete before first ball; `POST /balls` rejects if toss decision not confirmed |
+| FR-3.7 | Match status transitions from `players_selected` to `in_progress` only after toss decision (bat/field) is confirmed |
 
 ### 4.4 Ball-by-Ball Scoring (Laws of Cricket)
+
+**Prerequisite:** Toss decision (bat/field) must be confirmed (FR-3.5 to FR-3.7) before `POST /balls` is accepted.
 
 | ID | Requirement | Laws Reference |
 |----|-------------|----------------|
@@ -189,7 +212,7 @@ When any anonymous user wants to score for a match, they must send a scoring-rig
 
 | ID | Requirement |
 |----|-------------|
-| FR-8.1 | SQLite default; `DATABASE_URL` switches to PostgreSQL |
+| FR-8.1 | SQLite default; `DATABASE_URL` switches between in-memory (testing) and file-based (deployment) |
 | FR-8.2 | `GET /matches/{id}/export/json` — full match JSON |
 | FR-8.3 | `GET /matches/{id}/export/csv` — scorecard CSV |
 | FR-8.4 | `GET /matches/{id}/export/pdf` — printable PDF scorecard |
@@ -289,7 +312,7 @@ Match            id, name, venue, date, format, overs_per_innings, balls_per_ove
                  initiator_session_id, checksum, created_at, updated_at, locked_at,
                  team_a_name, team_b_name
 AnonymousSession id, session_id (UUID), device_name (optional nickname), created_at, last_seen_at
-MatchRole        match_id, session_id, role (initiator/scorer/watcher), scoring_rights,
+MatchRole        match_id, session_id, role (initiator/scorer/watcher/captain), scoring_rights,
                  approved_by_session_id, approved_at, created_at
 Team             id, match_id, name, short_name
 Player           id, team_id, name, role, jersey_number
@@ -304,10 +327,10 @@ Ball             id, innings_id, over_number, ball_number, striker_id, non_strik
                  is_free_hit, is_valid_ball, created_at
 Wicket           id, ball_id, dismissal_mode, batter_out_id, fielder_id, bowler_credit_id,
                  not_out_batter_id, runs_at_fall, over_at_fall
-Toss             id, match_id, initiator_call, coin_result, winner_team_id,
-                 called_by_user_id, created_at
+Toss             id, match_id, team_a_call, team_b_call, coin_result, winner_team_id,
+                 toss_decision, created_at
 MVP              id, match_id, player_id, points, reason_summary, awarded_by, awarded_at
-AuditLog         id, actor_user_id, action, match_id, target_id, timestamp, details
+AuditLog         id, actor_session_id, action, match_id, target_id, timestamp, details
 ScoreSnapshot    id, match_id, generated_at, payload_json, checksum
 ```
 
@@ -318,7 +341,9 @@ ScoreSnapshot    id, match_id, generated_at, payload_json, checksum
 
 ## 7. Scoring Engine — State Machine (per delivery)
 
-1. Validate match/innings state (in progress; not locked)
+**Prerequisite:** Toss decision (bat/field) must be confirmed; match status must be `in_progress`.
+
+1. Validate match/innings state (in progress; not locked; toss confirmed)
 2. Validate bowler (not consecutive overs, within max)
 3. Validate striker (not out, at crease)
 4. Classify delivery: No ball → Wide → valid ball
@@ -333,37 +358,49 @@ ScoreSnapshot    id, match_id, generated_at, payload_json, checksum
 
 ## 8. API Endpoints Summary
 
-| Method | Endpoint | Auth | Purpose |
-|--------|----------|------|---------|
-| GET | `/health` | No | Health check |
-| POST | `/matches` | Yes | Create match with team names |
-| GET | `/matches/{id}/public` | No | Public match summary |
-| GET | `/matches/{id}` | Yes | Match detail |
-| POST | `/matches/{id}/toss/call` | Yes (initiator) | Call heads/tails |
-| POST | `/matches/{id}/toss/flip` | Yes (initiator) | Flip coin |
-| GET | `/matches/{id}/toss` | No | Toss result |
-| POST | `/matches/{id}/request-scoring` | Yes | Request scoring rights |
-| GET | `/matches/{id}/scoring-requests` | Yes (initiator) | List requests |
-| POST | `/matches/{id}/scoring-requests/{id}/approve\|reject` | Yes (initiator) | Approve/reject |
-| POST | `/matches/{id}/balls` | Yes (scoring rights) | Record delivery |
-| POST | `/matches/{id}/balls/{id}/undo` | Yes (scoring rights) | Undo delivery |
-| GET | `/matches/{id}/scorecard` | Yes | Scorecard |
-| GET | `/matches/{id}/checksum` | Yes | Integrity hash |
-| POST | `/matches/{id}/confirm` | Yes (initiator) | Confirm scores |
-| POST | `/matches/{id}/lock` | Yes (initiator) | Lock match |
-| POST | `/matches/{id}/mvp/award` | Yes (scorer/initiator) | Award MVP |
-| GET | `/matches/{id}/mvp` | No | View MVP |
-| GET | `/matches/{id}/export/\|json\|csv\|pdf` | Yes | Export |
-| POST | `/import/json` | Yes | Import |
-| WS | `/ws/match/{id}` | Yes | Live broadcast |
+**Execution Order:** 1→2→3→4→5→6→7→8 (must follow this sequence)
+
+| Step | Method | Endpoint | Auth | Purpose |
+|------|--------|----------|------|---------|
+| 1 | GET | `/health` | No | Health check |
+| 2 | POST | `/matches` | No | Create match with team names, format, overs |
+| 3 | POST | `/matches/{id}/players` | Yes (initiator) | Add players to Team A & Team B |
+| 4 | POST | `/matches/{id}/playing-xi` | Yes (initiator) | Select Playing XI + designate captains (min 1 per team) |
+| 5 | POST | `/matches/{id}/toss/call` | Yes (captain) | Each captain calls heads/tails (both must call before flip) |
+| 6 | POST | `/matches/{id}/toss/flip` | Yes (initiator) | Crypto-safe flip; determine winner |
+| 7 | POST | `/matches/{id}/toss/decision` | Yes (toss winner) | Toss winner confirms bat or field; match status → `in_progress` |
+| 8 | POST | `/matches/{id}/balls` | Yes (scoring rights) | Record delivery (only after toss decision confirmed) |
+| — | GET | `/matches/{id}/public` | No | Public match summary |
+| — | GET | `/matches/{id}` | Yes | Match detail |
+| — | GET | `/matches/{id}/toss` | No | Toss result (both calls, coin result, winner, decision) |
+| — | POST | `/matches/{id}/request-scoring` | Yes | Request scoring rights |
+| — | GET | `/matches/{id}/scoring-requests` | Yes (initiator) | List requests |
+| — | POST | `/matches/{id}/scoring-requests/{id}/approve` | Yes (initiator) | Approve scoring request |
+| — | POST | `/matches/{id}/scoring-requests/{id}/reject` | Yes (initiator) | Reject scoring request |
+| — | POST | `/matches/{id}/scoring-rights/revoke` | Yes (initiator) | Revoke scorer rights (not allowed if match locked) |
+| — | POST | `/matches/{id}/transfer-ownership` | Yes (initiator) | Transfer match ownership to another session |
+| — | POST | `/matches/{id}/balls/{id}/undo` | Yes (scoring rights) | Undo last delivery |
+| — | GET | `/matches/{id}/scorecard` | Yes | Full scorecard |
+| — | GET | `/matches/{id}/checksum` | Yes | Integrity hash |
+| — | POST | `/matches/{id}/confirm` | Yes (initiator) | Confirm correctness of scores |
+| — | POST | `/matches/{id}/lock` | Yes (initiator) | Lock match result |
+| — | POST | `/matches/{id}/unlock` | Yes (initiator) | Unlock match (with audit log) |
+| — | POST | `/matches/{id}/mvp/award` | Yes (scorer/initiator) | Award MVP (match must be completed/locked) |
+| — | GET | `/matches/{id}/mvp` | No | View awarded MVP |
+| — | GET | `/matches/{id}/export/json` | Yes | Export match as JSON |
+| — | GET | `/matches/{id}/export/csv` | Yes | Export match as CSV |
+| — | GET | `/matches/{id}/export/pdf` | Yes | Export match as PDF |
+| — | POST | `/import/json` | Yes | Import match from JSON |
+| — | WS | `/ws/match/{id}` | Yes | Live broadcast of match state |
+| — | GET | `/watch/{id}` | No | Read-only watcher HTML page |
+
 
 ---
 
 ## 9. Related Files
 
-- `PLAN.md` — Product & technical plan (tech stack, deployment platforms, risks, roadmap)
-- `IMPLEMENTATION_PLAN.md` — Granular task checklist (13 modules, definitions of done, execution order)
-- `rulebook/` — Source PDFs: MCC Laws of Cricket, ICC T20/ODI/Test conditions
+- `PAGE_FLOW.md` — Page flow & sample screens (6 screens: Home → MatchSetup → Toss → Match → Scorecard → Watch)
+- `rulebook/` — Source PDFs: MCC Laws of Cricket (2017 Code, 4th Ed. 2026) + ICC T20/ODI/Test playing conditions
 
 ---
 
@@ -372,7 +409,7 @@ ScoreSnapshot    id, match_id, generated_at, payload_json, checksum
 Any change to the presumptions in Section 2 requires:
 1. Written change request
 2. Impact assessment on scoring rules and credibility
-3. Update to this FUNCTIONAL_SPEC.md and PLAN.md
+3. Update to this FUNCTIONAL_SPEC.md and PAGE_FLOW.md
 4. Test-suite update before implementation
 
 ---
@@ -382,15 +419,14 @@ Any change to the presumptions in Section 2 requires:
 | Environment | Database | `DATABASE_URL` | Persistence | Purpose |
 |-------------|----------|----------------|-------------|---------|
 | **Local development / testing** | In-memory SQLite | `sqlite:///:memory:` | ❌ Lost on server stop/reload | Throwaway testing only; fresh state every run |
-| **Local production use** | File-based SQLite | `sqlite:///./cric_scorer.db` | ✅ Persists across restarts | Real local matches; single device |
-| **Cloud deployment** | PostgreSQL (free tier) | `postgresql://user:pass@host:port/db` | ✅ Persistent | Shared matches, multi-device access |
+| **Local / cloud deployment** | File-based SQLite | `sqlite:///./cric_scorer.db` | ✅ Persists across restarts | Real matches, local or Render single-app deployment |
 
 **Important:** The in-memory SQLite database (`sqlite:///:memory:`) is **only** for local development and testing. It must **never** be used in a deployment environment because:
 - All match data is lost when the server process stops
 - All match data is lost on code reload
 - Each server instance gets an isolated database (no sharing across workers)
 
-For any deployment (Render, PythonAnywhere, Supabase, Neon, etc.), set `DATABASE_URL` to a persistent database server (PostgreSQL recommended on free tiers).
+For deployment (Render single-app), set `DATABASE_URL` to `sqlite:///./cric_scorer.db` for persistent file-based storage.
 
 ---
 
@@ -405,8 +441,8 @@ The following requirements from Section 4 are partially implemented or pending c
 | FR-6.6 | Law 16.6 Winning-hit rule | Detected in `compute_match_result`; annotated in margin text when the final ball is both a wicket and a winning hit | **Implemented** |
 | FR-7.4 | MVP award only after match completed/locked | Guard added to `POST /matches/{id}/mvp/award` | **Implemented** |
 | FR-8.6 | Auto-backup before major mutations | `_backup_db()` called before `record_ball`, `confirm_scores`, and `lock_match_endpoint` | **Implemented** |
-| FR-9.3 | Match ID display + shareable link | Added to `frontend/index.html` with copy-to-clipboard button | **Implemented** |
-| FR-9.6 | Request/approve scoring rights UI | Added to `frontend/index.html` (initiator sees pending requests; non-initiator can request) | **Implemented** |
+| FR-9.3 | Match ID display + shareable link | Added to React frontend HomePage with copy-to-clipboard button | **Implemented** |
+| FR-9.6 | Request/approve scoring rights UI | Added to React frontend (initiator sees pending requests; non-initiator can request) | **Implemented** |
 | FR-10.2 | Admin unlock endpoint (with audit) | Added `POST /matches/{id}/unlock` (initiator-only, audit logged) | **Implemented** |
 | FR-5.1 | WebSocket broadcast on match status changes | Broadcasts added on match completed, locked, unlocked, and toss complete | **Implemented** |
 

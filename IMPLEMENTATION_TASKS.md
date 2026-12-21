@@ -1,0 +1,176 @@
+# Cric-Scorer — Implementation Tasks
+
+**Project:** Cric-Scorer — Free cricket scoring app for gully/club/school  
+**Tech Stack:** FastAPI (Python) + React 18 + Vite + SQLite  
+**Deployment:** Render (free tier, single service, $0)  
+**Flow:** Players → Captains → Toss → Scoring (updated per PAGE_FLOW.md)  
+**Spec:** FUNCTIONAL_SPEC.md v1.1 (updated — PostgreSQL removed, SQLite-only)
+
+---
+
+## Legend
+
+| Symbol | Meaning |
+|--------|---------|
+| `[ ]` | Task not started |
+| `[x]` | Task complete |
+| `→` | Depends on previous task(s) |
+| `✦` | Optional / can be deferred |
+
+---
+
+## Phase 1: Project Setup & Configuration
+
+| # | Task | Description | Check |
+|---|------|-------------|-------|
+| 1.1 | `[ ]` | Create project root structure: `/Users/ai/Documents/sourceCode/cric-scorer/` with `.env.example`, `.gitignore`, `FUNCTIONAL_SPEC.md`, `PAGE_FLOW.md`, `rulebook/` | |
+| 1.2 | `[ ]` | Write `.env.example` with `DATABASE_URL=sqlite:///./cric_scorer.db` and `SECRET_KEY=dev-secret-key-change-in-prod` | |
+| 1.3 | `[ ]` | Write `.gitignore` for Python/React: `__pycache__/`, `.env`, `dist/`, `*.db`, `node_modules/`, `*.pyc` | |
+| 1.4 | `[ ]` | Verify `rulebook/` contains: `Laws-of-Cricket-2017-Code-4th-Edition-(2026).pdf/.txt`, `t20.pdf/.txt`, `odi.pdf/.txt`, `test.pdf/.txt` | |
+| 1.5 | `[ ]` | Create `requirements.txt` with **trimmed deps only**: `fastapi`, `uvicorn[standard]`, `sqlalchemy`, `pydantic`, `python-multipart`, `pytest`, `httpx` | |
+| 1.6 | `[ ]` | Initialize Git repo (if not already): `git init`; add initial commit of base files | |
+
+
+## Phase 2: Backend Scaffolding
+
+| # | Task | Description | Check |
+|---|------|-------------|-------|
+| 2.1 | `[ ]` | Create `app/__init__.py` (empty) | |
+| 2.2 | `[ ]` | Create `app/main.py` with FastAPI app instance, title="Cric-Scorer", version="1.1.0" | |
+| 2.3 | `[ ]` | Add `/health` endpoint that returns `{"status": "ok"}` | |
+| 2.4 | `[ ]` | Set up Alembic: `alembic init alembic`; configure `alembic.ini` to target `app/models.py` | |
+| 2.5 | `[ ]` | Create `app/db.py` with SQLAlchemy `engine`, `SessionLocal`, `Base`; `DATABASE_URL` from env | |
+| 2.6 | `[ ]` | Verify DB creates `cric_scorer.db` file on `app/db.py` module import | |
+
+---
+
+## Phase 3: Database Models (Aligned to New Flow)
+
+| # | Task | Description | Check |
+|---|------|-------------|-------|
+| 3.1 | `[ ]` | Define `Match` model: `id`, `name`, `venue`, `date`, `format`, `overs_per_innings`, `balls_per_over`, `innings_count`, `toss_winner_team_id`, `toss_decision`, `status` (`created`/`players_selected`/`in_progress`/`completed`/`locked`), `initiator_session_id`, `checksum`, `created_at`, `updated_at`, `locked_at`, `team_a_name`, `team_b_name` | |
+| 3.2 | `[ ]` | Define `PlayingXI` model: `match_id`, `team_id`, `player_id`, `batting_order`, `is_keeper`, `is_captain` | |
+| 3.3 | `[ ]` | Define `Team` model: `id`, `match_id`, `name`, `short_name` | |
+| 3.4 | `[ ]` | Define `Player` model: `id`, `team_id`, `name`, `role` (batter/bowler/all-rounder/wicketkeeper), `jersey_number` | |
+| 3.5 | `[ ]` | Define `Toss` model: `id`, `match_id`, `team_a_call`, `team_b_call`, `coin_result`, `winner_team_id`, `toss_decision` (bat/field), `created_at` | |
+| 3.6 | `[ ]` | Define `Innings` model: `id`, `match_id`, `innings_number`, `batting_team_id`, `bowling_team_id`, `target_runs`, `status`, `total_runs`, `total_wickets`, `overs_bowled`, `result`, `result_margin` | |
+| 3.7 | `[ ]` | Define `Over` model: `id`, `innings_id`, `over_number`, `bowler_id`, `end` (striker/non-striker), `balls_valid`, `completed_at` | |
+| 3.8 | `[ ]` | Define `Ball` model: `id`, `innings_id`, `over_number`, `ball_number`, `striker_id`, `non_striker_id`, `bowler_id`, `runs_batter`, `runs_extras`, `extra_type` (nb/wd/bye/lb/penalty), `penalty_runs`, `is_wicket`, `dismissal_mode`, `fielder_id`, `short_runs`, `boundary_type` (4/6), `is_free_hit`, `is_valid_ball`, `created_at` | |
+| 3.9 | `[ ]` | Define `Wicket` model: `id`, `ball_id`, `dismissal_mode`, `batter_out_id`, `fielder_id`, `bowler_credit_id`, `not_out_batter_id`, `runs_at_fall`, `over_at_fall` | |
+| 3.10 | `[ ]` | Define `MVP` model: `id`, `match_id`, `player_id`, `points`, `reason_summary`, `awarded_by`, `awarded_at` | |
+| 3.11 | `[ ]` | Define `AuditLog` model: `id`, `actor_session_id`, `action`, `match_id`, `target_id`, `timestamp`, `details` | |
+| 3.12 | `[ ]` | Create Alembic migration `head`; verify `alembic upgrade head` creates tables in test DB | |
+| 3.13 | `[ ]` | Write `tests/conftest.py` with pytest fixture: `sqlite:///:memory:` DB, session-scoped, rollback after each test | |
+| 3.14 | `[ ]` | Run `pytest --collect-only` to confirm no import errors | |
+
+---
+
+## Phase 4: API Endpoints (8-Step Execution Order)
+
+| # | Task | Description | Check |
+|---|------|-------------|-------|
+| 4.1 | `[ ]` | Implement `POST /health` → `{"status": "ok"}` | |
+| 4.2 | `[ ]` | Implement `POST /matches` → create match with `team_a_name`, `team_b_name`, `format`, `overs_per_innings`; return `match_id`; status → `created`; no auth required; creating device becomes initiator | |
+| 4.3 | `[ ]` | Implement `POST /matches/{id}/players` → add players to Team A & Team B; each player: `name`, `role`, `jersey_number`; validate min 11 per team (or custom); status → `players_selected` when both teams have players + captains | |
+| 4.4 | `[ ]` | Implement `POST /matches/{id}/playing-xi` → select Playing XI from squad for each team; designate captain(s); `is_captain=true` on PlayingXI; **minimum 1 captain per team required**; status → `players_selected` only when both teams have ≥1 captain | |
+| 4.5 | `[ ]` | Implement `POST /matches/{id}/toss/call` → each captain calls `heads` or `tails`; store `team_a_call`, `team_b_call`; **both calls mandatory before flip**; return 403 if called out of turn | |
+| 4.6 | `[ ]` | Implement `POST /matches/{id}/toss/flip` → crypto-safe random (e.g., `secrets.choice(["heads","tails"])`); determine `coin_result`; compare against both calls; set `winner_team_id`; return both calls + result + winner | |
+| 4.7 | `[ ]` | Implement `POST /matches/{id}/toss/decision` → **toss winner confirms bat or field**; set `toss_decision` (bat/field); transition match status → `in_progress`; lock decision (cannot change after first ball) | |
+| 4.8 | `[ ]` | Implement `POST /matches/{id}/balls` → **only accepted if toss decision confirmed** (status `in_progress`); validate bowler (not consecutive overs, within max); classify delivery (NB → Wide → valid); record ball; update strike; check over completion (6 valid balls → swap ends, new bowler); recompute checksum; return updated scoreboard | |
+| 4.9 | `[ ]` | Implement supplementary endpoints (from updated FUNCTIONAL_SPEC.md §8):<br>`GET /matches/{id}/public` — no auth<br>`GET /matches/{id}` — detail<br>`GET /matches/{id}/toss` — both calls, result, winner, decision<br>`POST /matches/{id}/request-scoring` — request rights<br>`GET /matches/{id}/scoring-requests` — initiator lists pending<br>`POST /matches/{id}/scoring-requests/{id}/approve` — grant rights<br>`POST /matches/{id}/scoring-requests/{id}/reject` — deny<br>`POST /matches/{id}/scoring-rights/revoke` — revoke (not if locked)<br>`POST /matches/{id}/transfer-ownership` — assign initiator to another session<br>`POST /matches/{id}/balls/{id}/undo` — rollback last ball<br>`GET /matches/{id}/scorecard` — full scorecard<br>`GET /matches/{id}/checksum` — integrity hash<br>`POST /matches/{id}/confirm` — confirm correctness<br>`POST /matches/{id}/lock` — lock result (audit log)<br>`POST /matches/{id}/unlock` — admin unlock (audit)<br>`POST /matches/{id}/mvp/award` — award MVP (match must be completed/locked)<br>`GET /matches/{id}/mvp` — view awarded MVP<br>`GET /matches/{id}/export/json` — export match as JSON<br>`GET /matches/{id}/export/csv` — export as CSV<br>`GET /matches/{id}/export/pdf` — export as PDF<br>`POST /import/json` — import from JSON | |
+| 4.10 | `[ ]` | Add middleware: `POST /balls`, `POST /undo` require `scoring_rights=true` or role=initiator, verified by session cookie/device token; unauthenticated → 403 | |
+| 4.11 | `[ ]` | Write quick integration test: create match → add players → both captains call → flip → decision → first ball records successfully | |
+
+---
+
+## Phase 5: Scoring Engine — State Machine (Per Delivery)
+
+| # | Task | Description | Check |
+|---|------|-------------|-------|
+| 5.1 | `[ ]` | Implement ball validation sequence (per Section 7 of FUNCTIONAL_SPEC.md):<br>1. Validate match/innings state (in progress; not locked; toss confirmed)<br>2. Validate bowler (not consecutive overs, within max)<br>3. Validate striker (not out, at crease)<br>4. Classify delivery: No ball → Wide → valid ball<br>5. Apply runs (bat, boundary greater-of, byes/leg byes, penalty)<br>6. Apply wicket (validate legality vs NB/WD/free-hit; credit bowler/fielder; end-swap)<br>7. Update strike (odd runs, wicket, over)<br>8. Over completion (6 valid balls → swap ends, new bowler)<br>9. Innings completion → compute result (win by runs/wickets, tie, conceded, awarded)<br>10. Commit atomically; recompute checksum; persist | |
+| 5.2 | `[ ]` | Implement FR-4.2: Over counts only valid balls toward 6; No ball & Wide do not count | |
+| 5.3 | `[ ]` | Implement FR-4.3: No consecutive overs by same bowler | |
+| 5.4 | `[ ]` | Implement FR-4.4: Max overs per bowler (T20: 4, ODI: 10, Test: unlimited from custom overs) | |
+| 5.5 | `[ ]` | Implement FR-4.5: No ball: +1 penalty, not in over, sets free_hit_next, overrides Wide | |
+| 5.6 | `[ ]` | Implement FR-4.6: Wide: +1 penalty, not in over; limited dismissals | |
+| 5.7 | `[ ]` | Implement FR-4.7: No ball overrides Wide | |
+| 5.8 | `[ ]` | Implement FR-4.8: Byes not debited to bowler; Leg byes per conditions | |
+| 5.9 | `[ ]` | Implement FR-4.9: Penalty runs (5-run) separate column | |
+| 5.10 | `[ ]` | Implement FR-4.10: Short runs — intentional vs unintentional (5-run penalty to fielding side) | |
+| 5.11 | `[ ]` | Implement FR-4.11: Boundary 4/6: greater-of rule (allowance vs runs completed + run in progress) | |
+| 5.12 | `[ ]` | Implement FR-4.12: All 10 dismissal modes with legality validation vs NB/WD/free-hit context (Laws 32–40) | |
+| 5.13 | `[ ]` | Implement FR-4.13: Strike rotation per Laws 18.11/18.12/18.13 | |
+| 5.14 | `[ ]` | Implement FR-4.14: `POST /balls` atomic; invalid moves rejected with Law citation | |
+| 5.15 | `[ ]` | Implement FR-4.15: `POST /balls/{id}/undo` rollback | |
+| 5.16 | `[ ]` | Implement FR-4.16: Checksum recomputed after every delivery; Laws 2.15 / 3.2 | |
+| 5.17 | `[ ]` | Write unit test: bowl 6 valid balls → over completes; bowl 7th → new bowler; test NB/Wide count exclusion; test dismissal legality vs free-hit | |
+
+---
+
+## Phase 6: Frontend (React 18 + Vite)
+
+| # | Task | Description | Check |
+|---|------|-------------|-------|
+| 6.1 | `[ ]` | Create `frontend/` directory; initialize with `vite create frontend --template react` (or `npm create vite@latest frontend -- --react`) | |
+| 6.2 | `[ ]` | Install deps: `react`, `react-dom`, `vite`, `vite-plugin-pwa` | |
+| 6.3 | `[ ]` | Configure `vite.config.js` with `vite-plugin-pwa`: register PWA, manifest, service worker for offline cache + IndexedDB queue | |
+| 6.4 | `[ ]` | Update `frontend/index.html` with `<title>Cric-Scorer</title>` and PWA meta tags | |
+| 6.5 | `[ ]` | Create `frontend/manifest.json` with name, short_name, icons (16/32/48/128px), theme_color, background_color, display: "standalone" | |
+| 6.6 | `[ ]` | Create `frontend/src/main.jsx` with `ReactDOM.createRoot(document.getElementById("root"))` + `<App />` | |
+| 6.7 | `[ ]` | Create `frontend/src/App.jsx` with Router (`react-router-dom`) + layout; protected vs public routes | |
+| 6.8 | `[ ]` | **Create pages** (all functional, touch-friendly):<br>6.7a `HomePage.jsx` — launch page; list existing matches (from DB); "Create New Match" form → navigate to MatchSetupPage<br>6.7b `MatchSetupPage.jsx` — match details (name, venue, format, overs); team A: name + players + captain designation; team B: same; **min 1 captain per team**; `[Next → Toss]` disabled until both teams ready; `[Back]` button | |
+| 6.9 | `[ ]` | **6.8c `TossPage.jsx`** — both captains' phones show: "Rahul's phone calls Heads/Tails"; `[Heads]` / `[Tails]` checkboxes; `[Flip Coin]` disabled until both called; after flip: show result + winner; "Tigers won — choose: [Bat First] [Bowl First]"; `[Confirm Decision]` → navigate to MatchPage | |
+| 6.10 | `[ ]` | **6.9d `MatchPage.jsx`** — ball-by-ball scoring UI:<br>Top bar: teams, overs, score (e.g., "Tigers 48/2 (5.3)"); batting striker/non-striker; fall of wickets list; bowling bowler overview; scoring keypad: `[0]` `[1]` `[2]` `[3]` `[4]` `[5]` `[6]` `[NB]` `[WD]` `[Bye]` `[LegBye]` `[Wicket]` `[Undo Last Ball]` `[Over Complete]` `[Change Striker]` `[Change Bowler]`; real-time scoreboard update below keypad; `[Share Match ID]` button | |
+| 6.11 | `[ ]` | **6.10e `Keypad.jsx`** — individual buttons with touch-friendly size; NB/WD add extra run + re-bowl; Wicket triggers dismissal type modal (caught/bowled/lbw/run out/etc.); Undo prompts confirmation; Over Complete auto-advances after 6th valid ball | |
+| 6.12 | `[ ]` | **6.11f `ScorecardPage.jsx`** — full scorecard: innings 1 batting table (batsman, runs, balls, 4s, 6s, SR, dismissal); bowling analysis (overs, maidens, runs, wickets, econ); fall of wickets table; extras breakdown; result; MVP display with points; `[Export JSON]` `[Export CSV]` `[Export PDF]` `[Share]` buttons | |
+| 6.13 | `[ ]` | **6.12g `WatchPage.jsx`** — read-only live scoreboard by Match ID:<br>Enter Match ID → show live state; auto-updating via WebSocket or polling fallback; match status; batting/bowling summaries; toss result ("Tigers won — chose to Bat"); shareable link; no scoring buttons | |
+| 6.14 | `[ ]` | **6.13h `TossWidget.jsx`** — compact UI for captains: call heads/tails; wait for both; flip result; bat/field choice | |
+| 6.15 | `[ ]` | **6.14i `MVPDisplay.jsx`** — player stats + points algorithm (per FR-7.2): runs, wickets, catches, run-outs, strike-rate, economy, bonus for winning match/POTM | |
+| 6.16 | `[ ]` | Implement WebSocket: `WS /ws/match/{id}` broadcasts match state JSON on every change (FR-5.1); fallback to `GET /matches/{id}/live` polling every 5s; reconnection sends full current state (FR-5.5) | |
+| 6.17 | `[ ]` | Implement IndexedDB fallback (FR-9.7): when offline, queue deliveries; sync on reconnect; display "Working offline — data will sync when online" | |
+| 6.18 | `[ ]` | Ensure **no external CDN assets**: all CSS/JS self-contained after Vite build (FR-17) | |
+| 6.19 | `[ ]` | Run `npm run build` → verify `dist/` contains optimized JS/CSS/manifest; `dist/` gitignored | |
+| 6.20 | `[ ]` | Write E2E test flow: create match → select players → toss → score 10 balls → view scorecard → export PDF | |
+
+---
+
+## Phase 7: Render Deployment ($0 Single Service)
+
+| # | Task | Description | Check |
+|---|------|-------------|-------|
+| 7.1 | `[ ]` | Create `render.yaml` for single-service deployment: builds both FastAPI + React in one service; `build` step runs `npm run build` in `frontend/` and `pip install -r requirements.txt`; `start` step serves `dist/` static + FastAPI on port 8000 | |
+| 7.2 | `[ ]` | Configure Render: **Persistent Disk** 1GB at `/data`; set env `DATABASE_URL=sqlite:////data/cric_scorer.db` (4 slashes for absolute path in container) | |
+| 7.3 | `[ ]` | Ensure SQLite writes to `/data/cric_scorer.db` (not relative path); add startup script that copies default `cric_scorer.db` to `/data/` if not present | |
+| 7.4 | `[ ]` | Set up Render **Free Tier**: single service, $0; auto-sleeps after 15 min inactivity; warms up with first request | |
+| 7.5 | `[ ]` | Test deployment: `render.com/deploy` from GitHub; verify live URL works: create match, score balls, watch live, export | |
+| 7.6 | `[ ]` | Document Render quirks: cold start latency; persistent disk survives restarts; env vars via Render dashboard | |
+
+---
+
+## Phase 8: Testing & QA
+
+| # | Task | Description | Check |
+|---|------|-------------|-------|
+| 8.1 | `[ ]` | Run full test suite: `pytest` — all tests pass in in-memory SQLite | |
+| 8.2 | `[ ]` | Test **happy path**: create match → add players → both captains call → flip → decision → score 20 balls → complete innings → view scorecard → export JSON/CSV/PDF | |
+| 8.3 | `[ ]` | Test **edge cases**:<br>8.3a Fewer than 11 players per team (gully cricket)<br>8.3b No ball + Wide on same ball<br>8.3c Consecutive overs violation → reject<br>8.3d Dismissal when free-hit → invalid dismissal<br>8.3e Undo last ball → rolls back correctly<br>8.3f Toss decision not confirmed → `POST /balls` returns 403 | |
+| 8.4 | `[ ]` | Test **security**: unauthenticated `POST /balls` → 403; scoring rights revoked → 403; locked match → 403 on scoring edits | |
+| 8.5 | `[ ]` | Test **checksum**: record 50+ balls; recompute checksum from delivery log; verify invariant | |
+| 8.6 | `[ ]` | Test **offline**: disable network; score a delivery (IndexedDB queues it); reconnect → data syncs to server | |
+| 8.7 | `[ ]` | Test **Render deployment**: full flow via live URL | |
+| 8.8 | `[ ]` | Conduct **peer review**: someone unfamiliar with the project follows IMPLEMENTATION_TASKS.md and builds working app; document any missing steps | |
+
+---
+
+## Phase 9: Documentation & Handoff
+
+| # | Task | Description | Check |
+|---|------|-------------|-------|
+| 9.1 | `[ ]` | Update `README.md` with: project overview, tech stack, how to run locally (`python -m uvicorn app.main:app --reload`), how to deploy to Render, API base URL | |
+| 9.2 | `[ ]` | Write `DEPLOYMENT_GUIDE.md` Render-specific steps: env vars, persistent disk, custom domain (optional) | |
+| 9.3 | `[ ]` | Document **Laws citation** approach: every ball rejection includes Law number (e.g., "No ball — Law 21.14") | |
+| 9.4 | `[ ]` | Add `LICENSE` file (MIT) at root | |
+| 9.5 | `[ ]` | Final `git commit` squash all phases; tag `v1.0.0` | |
+
+---
+---
