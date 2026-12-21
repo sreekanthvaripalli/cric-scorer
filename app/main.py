@@ -2,6 +2,7 @@
 from fastapi import FastAPI, HTTPException, status, Depends, Header
 from pydantic import BaseModel, Field
 from typing import List, Optional
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone
 import uuid
@@ -29,6 +30,11 @@ def get_db():
     db = SessionLocal()
     try:
         yield db
+    except Exception:
+        # FR-4.14 / 5.1 step 10: on a failed request, roll back any partial
+        # writes so the operation is atomic (no partial state persists).
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -85,10 +91,14 @@ class BallRecord(BaseModel):
     extra_type: Optional[str] = Field(default=None, pattern="^(nb|wd|bye|lb|penalty)$")
     penalty_runs: int = Field(default=0, ge=0)
     is_wicket: bool = False
-    dismissal_mode: Optional[str] = Field(default=None, pattern="^(caught|bowled|lbw|run out|stumped|retired hurt|hit wicket|obstructing|handled)$")
+    # Which batter is out (defaults to striker). Needed for run-outs at the
+    # non-striker end (Laws 18.11/18.12) where the striker continues.
+    out_batter_id: Optional[int] = None
+    dismissal_mode: Optional[str] = Field(default=None, pattern="^(caught|bowled|lbw|run out|stumped|retired hurt|hit wicket|obstructing|handled|hit the ball twice)$")
     fielder_id: Optional[int] = None
     short_runs: int = Field(default=0, ge=0)
-    boundary_type: Optional[int] = Field(default=None, pattern="^(4|6)$")
+    deliberate_short_run: bool = False
+    boundary_type: Optional[int] = Field(default=None, ge=0, le=6)
     is_free_hit: bool = False
     is_valid_ball: bool = True
 
@@ -168,6 +178,9 @@ def _match_to_dict(db: Session, match: Match) -> dict:
         "team_b_score": float(match.team_b_score or 0),
         "batting_team_id": match.batting_team_id,
         "bowling_team_id": match.bowling_team_id,
+        "result": match.result,
+        "result_margin": match.result_margin,
+        "result_note": match.result_note,
         "toss_winner_team_id": match.toss_winner_team_id,
         "toss_decision": match.toss_decision,
         "teams": [{"id": t.id, "code": t.code, "name": t.name, "short_name": t.short_name} for t in teams],
@@ -223,6 +236,325 @@ def _compute_checksum(innings: Innings) -> str:
 
 def db_sorted_balls(innings: Innings) -> list:
     return sorted(innings.balls, key=lambda b: (b.over_number, b.ball_number))
+
+
+# Dismissal modes that credit the bowler and are therefore NOT allowed on a
+# no-ball / wide / free-hit (except run out & obstructing the field, which are
+# always legal regardless of extras). Laws 32-40; no-ball/wide restrictions per
+# Laws 21.14/22.6 and free-hit provisions.
+_BOWLER_CREDITED_MODES = {"bowled", "caught", "lbw", "stumped", "hit wicket"}
+
+
+def _batting_xi_size(db: Session, match: Match, batting_team_code: str) -> int:
+    """Number of batters in the batting team's Playing XI (fallback 11)."""
+    team = db.query(Team).filter(Team.match_id == match.id, Team.code == batting_team_code).first()
+    if not team:
+        return 11
+    count = (
+        db.query(func.count(PlayingXI.id))
+        .filter(PlayingXI.match_id == match.id, PlayingXI.team_id == batting_team_code)
+        .scalar()
+    ) or 0
+    return int(count) if count > 0 else 11
+
+
+def _apply_delivery_effects(
+    db: Session,
+    match: Match,
+    innings: Innings,
+    ball: BallRecord,
+    db_ball: Ball,
+    effective_free_hit: bool = False,
+) -> None:
+    """FR-4.12 / 5.1 step 3 & 6: validate striker and dismissal legality, and
+    persist the Wicket row. Raises HTTPException (with Law citation) if illegal.
+
+    - A batter who is already out cannot face another delivery (Law 32/33).
+    - A bowler-credited dismissal on a no-ball, wide, or free-hit is illegal
+      (run out and obstructing the field remain legal; Laws 21.14/22.6/free-hit).
+    """
+    # The batter who is out on this delivery (striker, or non-striker for a run-out
+    # at the other end; Laws 18.11/18.12).
+    out_batter = ball.out_batter_id or ball.striker_id
+
+    # Already out?
+    if out_batter is not None:
+        already_out = (
+            db.query(Wicket)
+            .join(Ball, Wicket.ball_id == Ball.id)
+            .filter(Ball.innings_id == innings.id, Wicket.batter_out_id == out_batter)
+            .first()
+        )
+        if already_out:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Batter {out_batter} is already out (Law 32: a batter may not be out twice)",
+            )
+
+    if not ball.is_wicket:
+        return
+
+    mode = (ball.dismissal_mode or "").lower()
+    is_bowler_credited = mode in _BOWLER_CREDITED_MODES
+    is_extra_delivery = ball.extra_type in ("nb", "wd") or effective_free_hit
+
+    if is_bowler_credited and is_extra_delivery:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Dismissal '{mode}' is not valid on a no-ball/wide/free-hit "
+                f"(Law 21.14/22.6 / free-hit; only run out or obstructing the field apply)"
+            ),
+        )
+
+    # Persist the wicket (batter_out_id may be the non-striker for a run-out).
+    db.add(Wicket(
+        ball_id=db_ball.id,
+        dismissal_mode=ball.dismissal_mode,
+        batter_out_id=out_batter,
+        fielder_id=ball.fielder_id,
+        bowler_credit_id=ball.bowler_id if is_bowler_credited else None,
+        not_out_batter_id=None,
+        runs_at_fall=innings.total_runs or 0,
+        over_at_fall=ball.over_number,
+    ))
+
+
+def _compute_runs(ball: BallRecord) -> tuple[int, int, int]:
+    """FR-4.5-4.11: compute the effective (batter_runs, extras, penalty) for a
+    delivery before applying it to the innings totals.
+
+    Contract (what the scorer sends):
+      - runs_batter : runs the batter completed (excluding short runs)
+      - short_runs  : short runs scored by the batters (added to extras)
+      - runs_extras : other extras (e.g. byes/leg byes the caller folded in)
+      - penalty_runs: penalty runs already specified (e.g. 5-run deliberate short
+        run if deliberate_short_run is False)
+      - extra_type  : nb / wd / bye / lb / penalty
+      - boundary_type: 4 or 6 -> greater-of rule applies to runs_batter
+
+    Rules applied:
+      - FR-4.11 boundary greater-of: batter runs = max(runs_batter, boundary)
+      - FR-4.5 no ball: +1 extra (not in over); if caller didn't include it, add 1
+      - FR-4.6 wide: +1 extra (not in over); if caller didn't include it, add 1
+      - FR-4.9 penalty runs kept separate (not batter/bowler)
+      - FR-4.10 deliberate short run: +5 penalty to the fielding side
+    """
+    batter_runs = ball.runs_batter
+    if ball.boundary_type in (4, 6):
+        batter_runs = max(batter_runs, ball.boundary_type)
+
+    extras = ball.runs_extras + (ball.short_runs or 0)
+    if ball.extra_type == "nb" and extras < 1:
+        extras = 1  # FR-4.5: no-ball carries a 1-run extra
+    elif ball.extra_type == "wd" and extras < 1:
+        extras = 1  # FR-4.6: wide carries a 1-run extra
+
+    penalty = ball.penalty_runs or 0
+    if ball.deliberate_short_run:
+        penalty += 5  # FR-4.10: deliberate short run = 5-run penalty
+
+    return batter_runs, extras, penalty
+
+
+def _advance_strike(db: Session, match: Match, innings: Innings, ball: BallRecord, over_completed: bool) -> tuple[int | None, int | None]:
+    """FR-4.13 / Laws 18.11-18.13: persist and return the next striker/non-striker.
+
+    - wicket: striker out -> next batter in order (not out); if over also changed,
+      the new striker comes in and ends swap.
+    - over completion (6 valid balls): the two batters swap ends.
+    - odd runs (batter runs + short runs): ends swap.
+    - otherwise: same pair.
+    """
+    striker = ball.striker_id
+    non_striker = ball.non_striker_id
+    if striker is None:
+        return striker, non_striker
+
+    new_striker, new_non_striker = striker, non_striker
+    if ball.is_wicket:
+        out_batter = ball.out_batter_id or striker
+        # Next batter in the batting order who is not out.
+        out_ids = {
+            w.batter_out_id
+            for w in db.query(Wicket)
+            .join(Ball, Wicket.ball_id == Ball.id)
+            .filter(Ball.innings_id == innings.id, Wicket.batter_out_id.is_not(None))
+        }
+        next_batter = None
+        xi = (
+            db.query(PlayingXI)
+            .filter(PlayingXI.match_id == match.id, PlayingXI.team_id == innings.batting_team_id)
+            .order_by(PlayingXI.batting_order)
+            .all()
+        )
+        for px in xi:
+            if px.player_id not in out_ids and px.player_id != striker and px.player_id != non_striker:
+                next_batter = px.player_id
+                break
+        if out_batter != striker:
+            # Non-striker run out (Laws 18.11/18.12): striker continues, and a new
+            # batter comes in at the non-striker end.
+            new_striker = striker
+            new_non_striker = next_batter if next_batter else non_striker
+        elif over_completed:
+            # Striker out AND over ended: incoming batter takes strike, ends swap.
+            new_striker = next_batter if next_batter else striker
+            new_non_striker = non_striker
+        else:
+            # Striker out: incoming batter takes strike, non-striker stays.
+            new_striker = next_batter if next_batter else striker
+            new_non_striker = non_striker
+    elif over_completed:
+        # Over ended: batters swap ends (Law 18.11).
+        new_striker, new_non_striker = non_striker, striker
+    else:
+        runs_causing_swap = (ball.runs_batter or 0) + (ball.short_runs or 0)
+        if runs_causing_swap % 2 == 1:
+            new_striker, new_non_striker = non_striker, striker
+
+    innings.current_striker_id = new_striker
+    innings.current_non_striker_id = new_non_striker
+    return new_striker, new_non_striker
+
+
+def _wickets_counts_toward_all_out(innings: Innings) -> int:
+    """Wickets that reduce the batting side to all-out.
+
+    FR-4.12 / 5.12: a 'retired hurt' batter is out but may return, so it does not
+    count toward the all-out threshold (unlike a real dismissal).
+    """
+    total = 0
+    for b in db_sorted_balls(innings):
+        if not b.is_wicket:
+            continue
+        if (b.dismissal_mode or "").lower() == "retired hurt":
+            continue
+        total += 1
+    return total
+
+
+def _classify_delivery(ball: BallRecord) -> str:
+    """FR-4.2/4.5/4.6/4.7: classify a delivery. No-ball overrides Wide (FR-4.7)."""
+    et = (ball.extra_type or "").lower()
+    if et == "nb":
+        return "no_ball"
+    if et == "wd":
+        return "wide"
+    return "valid"
+
+
+def _validate_striker_at_crease(db: Session, match: Match, innings: Innings, striker_id: int | None) -> None:
+    """5.1 step 3: the striker must be a nominated batter of the batting team's XI
+    (i.e., at the crease). Reject otherwise with a Law citation."""
+    if striker_id is None:
+        return
+    in_xi = (
+        db.query(PlayingXI)
+        .filter(PlayingXI.match_id == match.id, PlayingXI.team_id == innings.batting_team_id,
+                PlayingXI.player_id == striker_id)
+        .first()
+    )
+    if not in_xi:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Striker {striker_id} is not a nominated batter of the batting team (not at the crease; Law 32/33)",
+        )
+
+
+def _compute_match_result(db: Session, match: Match, innings_list: list[Innings]) -> tuple[str | None, int | None]:
+    """FR-6.5: determine the match result from the two completed innings.
+
+    Supports win by runs, win by wickets, and tie. (Conceded/Awarded/Penalty/Draw
+    require manual result input, which no API endpoint exposes yet — see FR-6.5.)
+
+    Returns (result_text, margin). Margin is runs or wickets depending on type.
+    """
+    if len(innings_list) < 2:
+        return None, None
+    inn1, inn2 = innings_list[0], innings_list[1]
+    runs1 = inn1.total_runs or 0
+    runs2 = inn2.total_runs or 0
+    xi_size = _batting_xi_size(db, match, inn2.batting_team_id)
+    wickets_in_hand = max(0, (xi_size - 1) - (inn2.total_wickets or 0))
+
+    if runs2 >= runs1:
+        if runs2 == runs1:
+            return "Tie", 0
+        if wickets_in_hand > 0:
+            # Chasing team reached the target with wickets in hand -> won by wickets.
+            return f"{inn2.batting_team_id} won by {wickets_in_hand} wickets", wickets_in_hand
+        # Reached target only just (all out / last wicket) -> won by runs.
+        return f"{inn2.batting_team_id} won by {runs2 - runs1} runs", runs2 - runs1
+
+    # Chasing team fell short -> won by runs (whether all out or overs exhausted).
+    return f"{inn1.batting_team_id} won by {runs1 - runs2} runs", runs1 - runs2
+
+
+def _maybe_complete_innings(db: Session, match: Match, innings: Innings) -> bool:
+    """FR-7 step 9 / 5.1: complete an innings when all-out or overs exhausted,
+    create innings 2, and (when innings 2 completes) compute the match result and
+    set the match to completed. Returns True if the innings was just completed.
+    """
+    if innings.status != "in_progress":
+        return False
+
+    balls = db_sorted_balls(innings)
+    valid_balls = sum(1 for b in balls if b.is_valid_ball)
+    overs_limit = (match.overs_per_innings or 0) * (match.balls_per_over or 6)
+    batting_code = innings.batting_team_id
+    xi_size = _batting_xi_size(db, match, batting_code)
+    # Retired hurt does not count toward all-out (batter may return).
+    all_out = _wickets_counts_toward_all_out(innings) >= max(0, xi_size - 1)
+
+    overs_exhausted = valid_balls >= overs_limit
+    if not (all_out or overs_exhausted):
+        return False
+
+    innings.status = "completed"
+    innings.overs_bowled = min(float(innings.overs_bowled or 0), float(match.overs_per_innings or 0))
+
+    innings_list = (
+        db.query(Innings)
+        .filter(Innings.match_id == match.id)
+        .order_by(Innings.innings_number)
+        .all()
+    )
+
+    if innings.innings_number == 1:
+        # Create innings 2: teams swap, target = inn1 total + 1.
+        next_num = 2
+        exists = db.query(Innings).filter(Innings.match_id == match.id, Innings.innings_number == next_num).first()
+        if not exists:
+            inn2 = Innings(
+                match_id=match.id,
+                innings_number=next_num,
+                batting_team_id=innings.bowling_team_id,
+                bowling_team_id=innings.batting_team_id,
+                target_runs=(innings.total_runs or 0) + 1,
+                status="in_progress",
+            )
+            db.add(inn2)
+        db.flush()
+    else:
+        # Innings 2 complete -> compute match result and complete the match.
+        innings_list = (
+            db.query(Innings)
+            .filter(Innings.match_id == match.id)
+            .order_by(Innings.innings_number)
+            .all()
+        )
+        result_text, margin = _compute_match_result(db, match, innings_list)
+        innings.result = result_text
+        innings.result_margin = margin
+        match.result = result_text
+        match.result_margin = margin
+        match.status = "completed"
+        match.updated_at = datetime.now(timezone.utc)
+        _log_audit(db, match, match.initiator_session_id, "match_completed", None, result_text or "")
+        return True
+
+    return True
 
 
 def _team_has_captain(db: Session, match_id: str, code: str) -> bool:
@@ -283,15 +615,11 @@ def _require_scoring_rights(
     is_initiator = bool(token) and match.scoring_token is not None and token == match.scoring_token
 
     if is_initiator:
-        if match.status == "locked":
-            raise HTTPException(status_code=403, detail="Match is locked")
         return
 
     if session_id:
         role = _get_match_role(db, match.id, session_id)
         if role and role.scoring_rights and role.role in ("initiator", "scorer"):
-            if match.status == "locked" and role.role != "initiator":
-                raise HTTPException(status_code=403, detail="Match is locked")
             return
 
     raise HTTPException(
@@ -581,6 +909,10 @@ async def record_ball(
     # FR-2.12 / P4: initiator (token) or an approved scorer session may record balls.
     _require_scoring_rights(db, db_match, x_session_id, x_scoring_token)
 
+    # FR-10.2: a locked match rejects scoring edits.
+    if db_match.status == "locked":
+        raise HTTPException(status_code=403, detail="Match is locked")
+
     if db_match.status != "in_progress":
         raise HTTPException(status_code=400, detail="Match not in progress")
 
@@ -593,6 +925,9 @@ async def record_ball(
 
     if innings.status != "in_progress":
         raise HTTPException(status_code=400, detail="Innings not in progress")
+
+    # 5.1 step 3: striker must be a nominated batter at the crease (batting XI).
+    _validate_striker_at_crease(db, db_match, innings, ball.striker_id)
 
     balls = sorted(innings.balls, key=lambda b: (b.over_number, b.ball_number))
 
@@ -635,6 +970,19 @@ async def record_ball(
         # First ball of a new over sets the bowler.
         over.bowler_id = ball.bowler_id
 
+    # Phase 5 / FR-4.5-4.11: compute effective runs (boundary greater-of,
+    # nb/wd +1 extras, deliberate short-run 5-run penalty) BEFORE persisting.
+    eff_batter, eff_extras, eff_penalty = _compute_runs(ball)
+
+    # FR-4.5 / 5.5: server-side free-hit. A no-ball sets free_hit_pending; the
+    # NEXT delivery is a free hit (client may not set it). Consume the flag here.
+    is_free_hit_eff = ball.is_free_hit or innings.free_hit_pending
+    if innings.free_hit_pending:
+        innings.free_hit_pending = False
+    if (ball.extra_type or "").lower() == "nb":
+        # A no-ball sets free_hit for the next delivery (FR-4.5 / 5.5).
+        innings.free_hit_pending = True
+
     db_ball = Ball(
         innings_id=innings.id,
         over_id=over.id,
@@ -643,16 +991,17 @@ async def record_ball(
         striker_id=ball.striker_id,
         non_striker_id=ball.non_striker_id,
         bowler_id=ball.bowler_id,
-        runs_batter=ball.runs_batter,
-        runs_extras=ball.runs_extras,
+        runs_batter=eff_batter,
+        runs_extras=eff_extras,
         extra_type=ball.extra_type,
-        penalty_runs=ball.penalty_runs,
+        penalty_runs=eff_penalty,
         is_wicket=ball.is_wicket,
         dismissal_mode=ball.dismissal_mode,
         fielder_id=ball.fielder_id,
         short_runs=ball.short_runs,
+        deliberate_short_run=ball.deliberate_short_run,
         boundary_type=str(ball.boundary_type) if ball.boundary_type else None,
-        is_free_hit=ball.is_free_hit,
+        is_free_hit=is_free_hit_eff,
         is_valid_ball=ball.is_valid_ball,
         created_at=datetime.now(timezone.utc),
     )
@@ -661,14 +1010,26 @@ async def record_ball(
     db_ball.innings = innings
     db.add(db_ball)
 
+    # Phase 5: validate striker/dismissal legality and persist the Wicket row.
+    # Flushes so db_ball.id is available for the Wicket FK. If this raises, the
+    # transaction is discarded (no commit below) and the client gets a 400.
+    db.flush()
+    _apply_delivery_effects(db, db_match, innings, ball, db_ball, effective_free_hit=is_free_hit_eff)
+
     if ball.is_valid_ball:
         over.balls_valid = (over.balls_valid or 0) + 1
 
-    innings.total_runs = (innings.total_runs or 0) + ball.runs_batter + ball.runs_extras + ball.penalty_runs
+    innings.total_runs = (innings.total_runs or 0) + eff_batter + eff_extras + eff_penalty
     if ball.is_wicket:
         innings.total_wickets = (innings.total_wickets or 0) + 1
-    if ball.is_valid_ball:
-        innings.overs_bowled = round(float(innings.overs_bowled or 0) + (1 / 6), 1)
+    # Recompute overs bowled from the valid-ball count (NOT incremental rounding,
+    # which drifts on Numeric columns). NB/Wide (invalid) do not count.
+    valid_count = sum(1 for b in balls if b.is_valid_ball) + (1 if ball.is_valid_ball else 0)
+    innings.overs_bowled = round(valid_count / float(db_match.balls_per_over or 6), 2)
+
+    # Phase 5 / FR-7 step 9: complete the innings (all-out or overs exhausted),
+    # auto-create innings 2, and when innings 2 finishes compute the match result.
+    innings_just_completed = _maybe_complete_innings(db, db_match, innings)
 
     # Over completion: when the current over reaches 6 valid balls, mark it
     # complete and signal that a new over should begin with a new bowler (FR-7 step 8).
@@ -688,13 +1049,12 @@ async def record_ball(
         candidates = [p.id for p in bowling_players if p.id not in recent_bowlers]
         next_bowler_id = candidates[0] if candidates else (bowling_players[0].id if bowling_players else None)
 
-    # Strike rotation (FR-7 step 7): on odd runs (and not a wicket), the striker
-    # and non-striker swap ends. We expose the rotated pair so the scorer UI
-    # can reflect it automatically; the ball itself still records the intent.
-    next_striker_id = ball.striker_id
-    next_non_striker_id = ball.non_striker_id
-    if ball.is_valid_ball and not ball.is_wicket and (ball.runs_batter + ball.runs_extras) % 2 == 1:
-        next_striker_id, next_non_striker_id = ball.non_striker_id, ball.striker_id
+    # Strike rotation (FR-4.13 / Laws 18.11-18.13): persist and return the
+    # authoritative next striker/non-striker (odd runs swap, wicket -> next
+    # batter, over completion -> swap ends).
+    next_striker_id, next_non_striker_id = _advance_strike(
+        db, db_match, innings, ball, over_completed
+    )
 
     # Flush so the new delivery is in the relationship collection before
     # hashing (the checksum must include the ball just recorded).
@@ -723,10 +1083,13 @@ async def record_ball(
         "is_wicket": ball.is_wicket,
         "innings_total_runs": innings.total_runs,
         "innings_total_wickets": innings.total_wickets,
+        "delivery": _classify_delivery(ball),
         "over_completed": over_completed,
         "next_bowler_id": next_bowler_id,
         "striker_id": next_striker_id,
         "non_striker_id": next_non_striker_id,
+        "innings_completed": innings_just_completed,
+        "match_status": db_match.status,
         "checksum": db_match.checksum,
     }
 
@@ -778,6 +1141,10 @@ async def undo_ball(
 
     _require_scoring_rights(db, db_match, x_session_id, x_scoring_token)
 
+    # FR-10.2: a locked match rejects scoring edits (including undo).
+    if db_match.status == "locked":
+        raise HTTPException(status_code=403, detail="Match is locked")
+
     ball = db.query(Ball).filter(Ball.id == ball_id).first()
     if not ball:
         raise HTTPException(status_code=404, detail="Ball not found")
@@ -786,13 +1153,21 @@ async def undo_ball(
     if not innings or innings.match_id != match_id:
         raise HTTPException(status_code=404, detail="Ball not found in this match")
 
+    # Remove any wicket row tied to this delivery so the striker can bat again.
+    wicket = db.query(Wicket).filter(Wicket.ball_id == ball.id).first()
+    if wicket:
+        db.delete(wicket)
+
     db.delete(ball)
 
     innings.total_runs = max(0, (innings.total_runs or 0) - ball.runs_batter - ball.runs_extras - ball.penalty_runs)
     if ball.is_wicket:
         innings.total_wickets = max(0, (innings.total_wickets or 0) - 1)
-    if ball.is_valid_ball:
-        innings.overs_bowled = max(0, round(float(innings.overs_bowled or 0) - (1 / 6), 1))
+    # Recompute overs bowled from remaining valid balls (exclude the undone one).
+    remaining_valid = sum(
+        1 for b in innings.balls if b.is_valid_ball and b.id != ball.id
+    )
+    innings.overs_bowled = round(remaining_valid / float(db_match.balls_per_over or 6), 2)
 
     # Recompute checksum so it always reflects the current delivery log (FR-4.16).
     db_match.checksum = _compute_checksum(innings)
@@ -1117,8 +1492,18 @@ def _build_scorecard(db: Session, match: Match) -> dict:
                 continue
             if b.is_valid_ball:
                 bowl_overs[key] = bowl_overs.get(key, 0) + 1
-            bowl_runs[key] = bowl_runs.get(key, 0) + b.runs_batter + b.runs_extras + b.penalty_runs
-            if b.is_wicket:
+            # Bowling-analysis runs charged to the bowler (FR-4.8/FR-4.9):
+            # batter runs + extras, BUT byes are NOT debited to the bowler and
+            # penalty runs are NOT debited to the bowler (they go to the fielding
+            # side). Leg byes / no-balls / wides ARE debited to the bowler.
+            bowler_charged = b.runs_batter
+            if b.extra_type != "bye":
+                bowler_charged += b.runs_extras
+            bowl_runs[key] = bowl_runs.get(key, 0) + bowler_charged
+            # Credit wickets to the bowler only for bowler-credited dismissals
+            # (run out, hit the ball twice, obstructing, handled, retired hurt
+            # are not bowler credits). Laws 32-40.
+            if b.is_wicket and (b.dismissal_mode or "") in _BOWLER_CREDITED_MODES:
                 bowl_wkts[key] = bowl_wkts.get(key, 0) + 1
 
         # Extras breakdown.
@@ -1241,6 +1626,209 @@ async def import_json(payload: dict, db: Session = Depends(get_db)):
         ))
     db.commit()
     return {"id": db_match.id, "status": db_match.status, "imported": True}
+
+
+# ---- Phase 4.9 endpoints gated on Phase 5 innings-completion / result ----
+
+def _require_completed_or_locked(match: Match) -> None:
+    if match.status not in ("completed", "locked"):
+        raise HTTPException(status_code=400, detail=f"Match is not completed (status={match.status})")
+
+
+@app.post("/matches/{match_id}/confirm", status_code=status.HTTP_200_OK)
+async def confirm_scores(
+    match_id: str,
+    db: Session = Depends(get_db),
+    x_scoring_token: str | None = Header(default=None),
+):
+    """FR-6.9: initiator confirms the correctness of the scores (requires completed)."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    _initiator_or_403(db, db_match, x_scoring_token)
+    _require_completed_or_locked(db_match)
+    _log_audit(db, db_match, db_match.initiator_session_id, "scores_confirmed", None, None)
+    db.commit()
+    return {"match_id": match_id, "confirmed": True, "status": db_match.status}
+
+
+@app.post("/matches/{match_id}/lock", status_code=status.HTTP_200_OK)
+async def lock_match(
+    match_id: str,
+    db: Session = Depends(get_db),
+    x_scoring_token: str | None = Header(default=None),
+):
+    """FR-6.9 / FR-10.2: lock the completed result (audit logged)."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    _initiator_or_403(db, db_match, x_scoring_token)
+    _require_completed_or_locked(db_match)
+    if db_match.status == "locked":
+        raise HTTPException(status_code=400, detail="Match already locked")
+    db_match.status = "locked"
+    db_match.locked_at = utcnow()
+    db_match.updated_at = utcnow()
+    db.commit()
+    _log_audit(db, db_match, db_match.initiator_session_id, "match_locked", None, db_match.status)
+    db.commit()
+    return {"match_id": match_id, "locked": True, "status": db_match.status}
+
+
+@app.post("/matches/{match_id}/unlock", status_code=status.HTTP_200_OK)
+async def unlock_match(
+    match_id: str,
+    db: Session = Depends(get_db),
+    x_scoring_token: str | None = Header(default=None),
+):
+    """FR-10.2: initiator unlocks a locked match (audit logged)."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    _initiator_or_403(db, db_match, x_scoring_token)
+    if db_match.status != "locked":
+        raise HTTPException(status_code=400, detail="Match is not locked")
+    db_match.status = "completed"
+    db_match.locked_at = None
+    db_match.updated_at = utcnow()
+    db.commit()
+    _log_audit(db, db_match, db_match.initiator_session_id, "match_unlocked", None, None)
+    db.commit()
+    return {"match_id": match_id, "locked": False, "status": db_match.status}
+
+
+class MvpAwardRequest(BaseModel):
+    player_id: int
+    points: int = 0
+    reason_summary: Optional[str] = None
+
+
+@app.post("/matches/{match_id}/mvp/award", status_code=status.HTTP_201_CREATED)
+async def award_mvp(
+    match_id: str,
+    payload: MvpAwardRequest,
+    db: Session = Depends(get_db),
+    x_scoring_token: str | None = Header(default=None),
+    x_session_id: str | None = Header(default=None),
+):
+    """FR-7.4: award MVP (match must be completed/locked). Initiator or approved scorer."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    _require_scoring_rights(db, db_match, x_session_id, x_scoring_token)
+    _require_completed_or_locked(db_match)
+
+    existing = db.query(MVP).filter(MVP.match_id == match_id).first()
+    if existing:
+        existing.player_id = payload.player_id
+        existing.points = payload.points
+        existing.reason_summary = payload.reason_summary
+        existing.awarded_by = x_session_id or db_match.initiator_session_id
+        existing.awarded_at = utcnow()
+        db.commit()
+        return {"id": existing.id, "player_id": existing.player_id, "points": existing.points, "updated": True}
+
+    mvp = MVP(
+        match_id=match_id,
+        player_id=payload.player_id,
+        points=payload.points,
+        reason_summary=payload.reason_summary,
+        awarded_by=x_session_id or db_match.initiator_session_id,
+        awarded_at=utcnow(),
+    )
+    db.add(mvp)
+    db.commit()
+    db.refresh(mvp)
+    _log_audit(db, db_match, x_session_id, "mvp_awarded", str(payload.player_id), payload.reason_summary)
+    db.commit()
+    return {"id": mvp.id, "player_id": mvp.player_id, "points": mvp.points, "updated": False}
+
+
+@app.get("/matches/{match_id}/mvp", status_code=status.HTTP_200_OK)
+async def get_mvp(match_id: str, db: Session = Depends(get_db)):
+    """FR-7.5: public view of the awarded MVP."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    mvp = db.query(MVP).filter(MVP.match_id == match_id).first()
+    if not mvp:
+        return {"match_id": match_id, "mvp": None}
+    player = db.query(Player).filter(Player.id == mvp.player_id).first()
+    return {
+        "match_id": match_id,
+        "mvp": {
+            "player_id": mvp.player_id,
+            "name": player.name if player else None,
+            "points": mvp.points,
+            "reason_summary": mvp.reason_summary,
+        },
+    }
+
+
+@app.get("/matches/{match_id}/export/csv", status_code=status.HTTP_200_OK)
+async def export_csv(match_id: str, db: Session = Depends(get_db)):
+    """FR-8.3: export the scorecard as CSV."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    import csv as _csv
+    import io as _io
+
+    scorecard = _build_scorecard(db, db_match)
+    buf = _io.StringIO()
+    writer = _csv.writer(buf)
+    writer.writerow(["Match", f"{db_match.team_a_name} vs {db_match.team_b_name}"])
+    writer.writerow(["Format", db_match.format])
+    for inn in scorecard["innings"]:
+        writer.writerow([f"Innings {inn['innings_number']}", f"Batting: {inn['batting_team_id']}",
+                         f"Total: {inn['total_runs']}/{inn['total_wickets']}",
+                         f"Overs: {inn['overs_bowled']}"])
+        writer.writerow(["Batsman", "Runs", "Balls", "4s", "6s", "Dismissed"])
+        for b in inn["batting"]:
+            writer.writerow([b["striker_id"], b["runs"], b["balls"], b["fours"], b["sixes"], b["dismissed"]])
+        writer.writerow(["Bowler", "Overs", "Runs", "Wickets"])
+        for b in inn["bowling"]:
+            writer.writerow([b["bowler_id"], b["overs"], b["runs"], b["wickets"]])
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse(buf.getvalue(), media_type="text/csv")
+
+
+class ManualResultRequest(BaseModel):
+    # FR-6.5: draw / conceded / awarded / penalty_runs (manual result types).
+    type: str = Field(..., pattern="^(draw|conceded|awarded|penalty_runs)$")
+    note: Optional[str] = None
+
+
+@app.post("/matches/{match_id}/result", status_code=status.HTTP_200_OK)
+async def set_manual_result(
+    match_id: str,
+    payload: ManualResultRequest,
+    db: Session = Depends(get_db),
+    x_scoring_token: str | None = Header(default=None),
+):
+    """FR-6.5: set a manual result type (draw/conceded/awarded/penalty_runs)
+    with an optional note. Initiator-only. Overrides the auto-computed result."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    _initiator_or_403(db, db_match, x_scoring_token)
+    if db_match.status not in ("completed", "locked"):
+        raise HTTPException(status_code=400, detail=f"Match is not completed (status={db_match.status})")
+
+    label = {
+        "draw": "Draw",
+        "conceded": "Conceded",
+        "awarded": "Awarded",
+        "penalty_runs": "Won by penalty runs",
+    }[payload.type]
+    db_match.result = label
+    db_match.result_margin = None
+    db_match.result_note = payload.note
+    db_match.updated_at = utcnow()
+    db.commit()
+    _log_audit(db, db_match, db_match.initiator_session_id, "manual_result_set", None, payload.type)
+    db.commit()
+    return {"match_id": match_id, "result": label, "note": payload.note, "type": payload.type}
 
 
 if __name__ == "__main__":

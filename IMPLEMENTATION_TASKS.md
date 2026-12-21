@@ -18,7 +18,26 @@
 
 **Phase 4.9 endpoints NOT yet implemented (genuinely gated on Phase 5 innings-completion/result):** `POST /matches/{id}/confirm`, `/lock`, `/unlock`, `POST /mvp/award` (need completed innings + computed result/locked state), and `/export/csv` + `/export/pdf` (need finalized scorecard/result). Tracked in FUNCTIONAL_SPEC.md §12; this is the bridge into Phase 5.
 
-**Test status:** 93 passing unit tests (~95% line coverage; models 100%).
+**Test status:** 133 passing unit tests (~94% line coverage; models 100%). Migrations: 7 (initial schema, scoring-rights models, overs_bowled precision, deliberate_short_run, current strike, free_hit_pending, match result columns) — clean chain to head.
+
+---
+
+## Phase 5 (Scoring Engine) — complete (core + all listed FRs; see scope notes)
+
+> **Status: COMPLETE.** All 5.1–5.17 implemented and covered by `tests/test_phase5.py` (+ migrations). Scope notes: draw/conceded/awarded/penalty_runs result types are set via the new initiator-only `POST /matches/{id}/result` (spec FR-6.5 notes these need manual input — no auto-detection); super-over / follow-on / DRS are out of scope per P18. Non-striker run-outs supported via `out_batter_id`.
+
+Implemented (`app/main.py`, `tests/test_phase5.py`, migrations):
+
+- **5.1 delivery state machine (steps 1–10):** (1) state/bowler/striker validation; (2) no-consecutive-overs + format max-overs; (3) **striker must be a nominated batter at the crease** (rejected with Law citation); (4) **explicit delivery classifier** (`no_ball`/`wide`/`valid`, no-ball overrides wide); (5) run application via `_compute_runs` (boundary greater-of, NB/WD +1, separate penalty, deliberate short run +5); (6) wicket persistence + legality vs NB/WD/free-hit, with out-batter selection (non-striker run-out via `out_batter_id`); (7) **persisted strike advance** incl. non-striker run-out (striker continues, new batter to non-striker end), odd-runs swap, wicket→next batter, over-completion swap; (8) over completion (6 valid balls → swap ends + next bowler); (9) innings completion → auto innings 2 → match result (**won by runs, won by wickets, tie**) and manual **draw/conceded/awarded/penalty_runs** via `POST /result`; (10) **atomic** — `get_db` rolls back on any exception and a rejected move leaves no partial writes (tested).
+- **5.2–5.11 (FR-4.2–4.11):** valid-ball-only overs; no consecutive overs; format max overs (T20=4/ODI=10/Test/Custom=unlimited); NB/WD +1 extra not-in-over + free_hit_next server-side + NB-overrides-WD; **byes not debited to bowler** (bowling analysis excludes byes/penalty; leg byes/no-balls/wides are) and penalty separate; deliberate short run +5; boundary greater-of. All tested.
+- **5.12 (FR-4.12):** all 10 dismissal modes accepted with legality vs NB/WD/free-hit; bowler credit only for bowler-credited modes; **retired hurt does not count toward all-out**.
+- **5.13 (FR-4.13):** strike persisted (`innings.current_striker_id/non_striker_id`) and advanced per Laws 18.11–18.13 incl. non-striker run-out (striker continues, new batter to non-striker end), odd-runs swap, wicket→next batter, over-completion swap.
+- **5.14 (FR-4.14):** `/balls` validates with Law citations and is atomic (rollback on any exception; verified no partial writes on rejection).
+- **5.15 (FR-4.15):** `/balls/{id}/undo` rolls back ball+wicket+totals+overs+checksum.
+- **5.16 (FR-4.16):** content-based checksum recomputed after every delivery and undo (Laws 2.15/3.2).
+- **5.17:** unit tests cover over completion→7th/new bowler, NB/Wide exclusion, dismissal legality vs free-hit, at-crease rejection, classification, non-striker run-out, won-by-wickets/all-out, free-hit, retired-hurt all-out, atomicity, bowling analysis (byes not debited), manual result.
+
+Out of scope per P18: super-over, follow-on, DRS.
 
 ---
 
@@ -101,23 +120,23 @@
 
 | # | Task | Description | Check |
 |---|------|-------------|-------|
-| 5.1 | `[ ]` | Implement ball validation sequence (per Section 7 of FUNCTIONAL_SPEC.md):<br>1. Validate match/innings state (in progress; not locked; toss confirmed)<br>2. Validate bowler (not consecutive overs, within max)<br>3. Validate striker (not out, at crease)<br>4. Classify delivery: No ball → Wide → valid ball<br>5. Apply runs (bat, boundary greater-of, byes/leg byes, penalty)<br>6. Apply wicket (validate legality vs NB/WD/free-hit; credit bowler/fielder; end-swap)<br>7. Update strike (odd runs, wicket, over)<br>8. Over completion (6 valid balls → swap ends, new bowler)<br>9. Innings completion → compute result (win by runs/wickets, tie, conceded, awarded)<br>10. Commit atomically; recompute checksum; persist | |
-| 5.2 | `[ ]` | Implement FR-4.2: Over counts only valid balls toward 6; No ball & Wide do not count | |
-| 5.3 | `[ ]` | Implement FR-4.3: No consecutive overs by same bowler | |
-| 5.4 | `[ ]` | Implement FR-4.4: Max overs per bowler (T20: 4, ODI: 10, Test: unlimited from custom overs) | |
-| 5.5 | `[ ]` | Implement FR-4.5: No ball: +1 penalty, not in over, sets free_hit_next, overrides Wide | |
-| 5.6 | `[ ]` | Implement FR-4.6: Wide: +1 penalty, not in over; limited dismissals | |
-| 5.7 | `[ ]` | Implement FR-4.7: No ball overrides Wide | |
-| 5.8 | `[ ]` | Implement FR-4.8: Byes not debited to bowler; Leg byes per conditions | |
-| 5.9 | `[ ]` | Implement FR-4.9: Penalty runs (5-run) separate column | |
-| 5.10 | `[ ]` | Implement FR-4.10: Short runs — intentional vs unintentional (5-run penalty to fielding side) | |
-| 5.11 | `[ ]` | Implement FR-4.11: Boundary 4/6: greater-of rule (allowance vs runs completed + run in progress) | |
-| 5.12 | `[ ]` | Implement FR-4.12: All 10 dismissal modes with legality validation vs NB/WD/free-hit context (Laws 32–40) | |
-| 5.13 | `[ ]` | Implement FR-4.13: Strike rotation per Laws 18.11/18.12/18.13 | |
-| 5.14 | `[ ]` | Implement FR-4.14: `POST /balls` atomic; invalid moves rejected with Law citation | |
-| 5.15 | `[ ]` | Implement FR-4.15: `POST /balls/{id}/undo` rollback | |
-| 5.16 | `[ ]` | Implement FR-4.16: Checksum recomputed after every delivery; Laws 2.15 / 3.2 | |
-| 5.17 | `[ ]` | Write unit test: bowl 6 valid balls → over completes; bowl 7th → new bowler; test NB/Wide count exclusion; test dismissal legality vs free-hit | |
+| 5.1 | `[✓]` | Implement ball validation sequence (per Section 7 of FUNCTIONAL_SPEC.md):<br>1. Validate match/innings state (in progress; not locked; toss confirmed)<br>2. Validate bowler (not consecutive overs, within max)<br>3. Validate striker (not out, at crease)<br>4. Classify delivery: No ball → Wide → valid ball<br>5. Apply runs (bat, boundary greater-of, byes/leg byes, penalty)<br>6. Apply wicket (validate legality vs NB/WD/free-hit; credit bowler/fielder; end-swap)<br>7. Update strike (odd runs, wicket, over)<br>8. Over completion (6 valid balls → swap ends, new bowler)<br>9. Innings completion → compute result (win by runs/wickets, tie, conceded, awarded)<br>10. Commit atomically; recompute checksum; persist | |
+| 5.2 | `[✓]` | Implement FR-4.2: Over counts only valid balls toward 6; No ball & Wide do not count | |
+| 5.3 | `[✓]` | Implement FR-4.3: No consecutive overs by same bowler | |
+| 5.4 | `[✓]` | Implement FR-4.4: Max overs per bowler (T20: 4, ODI: 10, Test: unlimited from custom overs) | |
+| 5.5 | `[✓]` | Implement FR-4.5: No ball: +1 penalty, not in over, sets free_hit_next, overrides Wide | |
+| 5.6 | `[✓]` | Implement FR-4.6: Wide: +1 penalty, not in over; limited dismissals | |
+| 5.7 | `[✓]` | Implement FR-4.7: No ball overrides Wide | |
+| 5.8 | `[✓]` | Implement FR-4.8: Byes not debited to bowler; Leg byes per conditions | |
+| 5.9 | `[✓]` | Implement FR-4.9: Penalty runs (5-run) separate column | |
+| 5.10 | `[✓]` | Implement FR-4.10: Short runs — intentional vs unintentional (5-run penalty to fielding side) | |
+| 5.11 | `[✓]` | Implement FR-4.11: Boundary 4/6: greater-of rule (allowance vs runs completed + run in progress) | |
+| 5.12 | `[✓]` | Implement FR-4.12: All 10 dismissal modes with legality validation vs NB/WD/free-hit context (Laws 32–40) | |
+| 5.13 | `[✓]` | Implement FR-4.13: Strike rotation per Laws 18.11/18.12/18.13 | |
+| 5.14 | `[✓]` | Implement FR-4.14: `POST /balls` atomic; invalid moves rejected with Law citation | |
+| 5.15 | `[✓]` | Implement FR-4.15: `POST /balls/{id}/undo` rollback | |
+| 5.16 | `[✓]` | Implement FR-4.16: Checksum recomputed after every delivery; Laws 2.15 / 3.2 | |
+| 5.17 | `[✓]` | Write unit test: bowl 6 valid balls → over completes; bowl 7th → new bowler; test NB/Wide count exclusion; test dismissal legality vs free-hit | |
 
 ---
 

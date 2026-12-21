@@ -70,9 +70,14 @@ class Innings(Base):
     status = Column(String, nullable=False, default="in_progress")
     total_runs = Column(Integer, nullable=False, default=0)
     total_wickets = Column(Integer, nullable=False, default=0)
-    overs_bowled = Column(Numeric(3, 1), nullable=False, default=0.0)
+    overs_bowled = Column(Numeric(5, 2), nullable=False, default=0.0)
     result = Column(String, nullable=True)
     result_margin = Column(Integer, nullable=True)
+    # FR-4.13: authoritative current strike (persisted), advanced per delivery.
+    current_striker_id = Column(Integer, nullable=True)
+    current_non_striker_id = Column(Integer, nullable=True)
+    # FR-4.5: server-side free-hit pending (set by a no-ball, consumed by next delivery).
+    free_hit_pending = Column(Boolean, nullable=False, default=False)
     match = relationship("Match", back_populates="innings")
     balls = relationship("Ball", back_populates="innings", cascade="all, delete-orphan")
     overs = relationship("Over", back_populates="innings", cascade="all, delete-orphan")
@@ -109,6 +114,7 @@ class Ball(Base):
     dismissal_mode = Column(String, nullable=True)
     fielder_id = Column(Integer, ForeignKey("player.id"), nullable=True)
     short_runs = Column(Integer, nullable=False, default=0)
+    deliberate_short_run = Column(Boolean, nullable=False, default=False)
     boundary_type = Column(String, nullable=True)
     is_free_hit = Column(Boolean, nullable=False, default=False)
     is_valid_ball = Column(Boolean, nullable=False, default=True)
@@ -219,6 +225,11 @@ class Match(Base):
     team_b_score = Column(Numeric(5, 2), nullable=True, default=0)
     batting_team_id = Column(String, nullable=True)
     bowling_team_id = Column(String, nullable=True)
+    # FR-6.5: final result (auto-computed on innings-2 completion, or manually
+    # set via POST /result for draw/conceded/awarded/penalty_runs).
+    result = Column(String, nullable=True)
+    result_margin = Column(Integer, nullable=True)
+    result_note = Column(Text, nullable=True)
 
     teams = relationship("Team", back_populates="match", cascade="all, delete-orphan")
     playing_xi_records = relationship("PlayingXI", back_populates="match", cascade="all, delete-orphan")
