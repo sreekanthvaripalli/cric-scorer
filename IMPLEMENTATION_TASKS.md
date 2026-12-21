@@ -8,6 +8,20 @@
 
 ---
 
+## Status: Phases 2, 3 & 4 — implemented & unit-tested (MVP slice)
+
+- **Phase 2 (scaffolding):** fixed — Alembic now wired (`alembic/env.py` targets `Base.metadata`, reads `DATABASE_URL`, `alembic.ini` has a real URL); initial migration `f197dd1ced9a_initial_schema` generated and `alembic upgrade head` verified to create all 11 tables. Removed the corrupt unused `generate_models.py`; removed the fragile `from app.main import app` re-export in `app/__init__.py`; rewrote `.gitignore` (was a Java/Go/Flutter template).
+- **Phase 3 (models):** complete — all 11 original tables, FK-consistent, 100% coverage.
+- **Phase 4 (endpoints):** the 8 core endpoints (health, create match, players, playing-xi, toss call/flip/decision, record ball, get match, public, undo) are implemented. Also implemented, per decisions: scoring-token/session gate on `/balls`+`/undo` (FR-2.12), captain-required before toss (FR-1.9, no min-11), format-aware max overs (T20=4/ODI=10/Test/Custom=unlimited, FR-4.4), no-consecutive-overs (FR-4.3), over-completion + next-bowler suggestion (FR-7 step 8), strike-rotation hint (FR-7 step 7), content-based checksum recomputed on every ball **and undo** (FR-4.16), and AuditLog writes on scoring/undo (FR-10.1).
+
+**Phase 4.9 supplementary endpoints — implemented this pass:** `GET /matches/{id}/toss`, `POST /matches/{id}/request-scoring`, `GET /matches/{id}/scoring-requests`, `POST /matches/{id}/scoring-requests/{id}/approve|reject`, `POST /matches/{id}/scoring-rights/revoke`, `POST /matches/{id}/transfer-ownership` (rotates initiator token), `GET /matches/{id}/scorecard`, `GET /matches/{id}/checksum`, `GET /matches/{id}/export/json`, `POST /import/json`. Added `AnonymousSession`, `MatchRole`, `ScoringRequest` models (+ migration `b049fb89f0ef`). Scoring rights now support request→approve→revoke and session-based scoring in addition to the initiator token; transfer rotates the initiator token.
+
+**Phase 4.9 endpoints NOT yet implemented (genuinely gated on Phase 5 innings-completion/result):** `POST /matches/{id}/confirm`, `/lock`, `/unlock`, `POST /mvp/award` (need completed innings + computed result/locked state), and `/export/csv` + `/export/pdf` (need finalized scorecard/result). Tracked in FUNCTIONAL_SPEC.md §12; this is the bridge into Phase 5.
+
+**Test status:** 93 passing unit tests (~95% line coverage; models 100%).
+
+---
+
 ## Legend
 
 | Symbol | Meaning |
