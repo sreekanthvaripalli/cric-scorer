@@ -1,5 +1,5 @@
 """Cric-Scorer — FastAPI backend."""
-from fastapi import FastAPI, HTTPException, status, Depends, Header
+from fastapi import FastAPI, HTTPException, status, Depends, Header, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from sqlalchemy import func
@@ -8,6 +8,9 @@ from datetime import datetime, timezone
 import uuid
 import time
 import secrets
+import json
+import hashlib
+import asyncio
 
 from app.db import SessionLocal, engine, Base
 from app.models import (
@@ -37,6 +40,72 @@ def get_db():
         raise
     finally:
         db.close()
+
+
+# ---- WebSocket live broadcast manager (FR-5.1) ----
+
+class MatchConnectionManager:
+    """Keeps one set of open WebSocket connections per match_id.
+
+    A state-changing endpoint (balls, undo, lock, unlock, confirm, mvp/award,
+    manual result) broadcasts the current match state so connected scorers and
+    watchers receive instant updates. The frontend falls back to 5s polling
+    when WebSocket is unavailable.
+    """
+
+    def __init__(self):
+        self.connections: dict[str, set[WebSocket]] = {}
+
+    def connect(self, match_id: str, websocket: WebSocket) -> None:
+        self.connections.setdefault(match_id, set()).add(websocket)
+
+    def disconnect(self, match_id: str, websocket: WebSocket) -> None:
+        self.connections.setdefault(match_id, set()).discard(websocket)
+        if not self.connections.get(match_id):
+            self.connections.pop(match_id, None)
+
+    async def broadcast_match_state(self, match_id: str) -> None:
+        """Push the latest match JSON to every open connection for match_id.
+
+        Opens its own short-lived SessionLocal so the read happens after the
+        mutating endpoint's commit (call _broadcast after db.commit()).
+        """
+        if match_id not in self.connections:
+            return
+        db = SessionLocal()
+        try:
+            match = db.query(Match).filter(Match.id == match_id).first()
+            if not match:
+                return
+            state = _match_to_dict(db, match)
+        finally:
+            db.close()
+
+        message = json.dumps({"type": "match_update", "match": state})
+        dead = []
+        for ws in list(self.connections.get(match_id, set())):
+            try:
+                await ws.send_text(message)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(match_id, ws)
+
+
+manager = MatchConnectionManager()
+
+
+def _broadcast(match_id: str) -> None:
+    """Best-effort WebSocket broadcast of current match state.
+
+    Schedules the push on the running event loop (real ASGI server). In sync
+    test contexts with no running loop this is a silent no-op.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(manager.broadcast_match_state(match_id))
+    except RuntimeError:
+        pass
 
 
 # ---- Request/Response Schemas ----
@@ -118,6 +187,15 @@ def _match_to_dict(db: Session, match: Match) -> dict:
 
     toss = db.query(Toss).filter(Toss.match_id == match.id).first()
 
+    team_code_by_id = {t.id: t.code for t in teams}
+    all_players = (
+        db.query(Player)
+        .filter(Player.team_id.in_(team_code_by_id.keys()))
+        .order_by(Player.id)
+        .all()
+        if team_code_by_id else []
+    )
+
     innings_list = db.query(Innings).filter(Innings.match_id == match.id).all()
     innings_data = []
     for inn in innings_list:
@@ -133,6 +211,9 @@ def _match_to_dict(db: Session, match: Match) -> dict:
             "overs_bowled": float(inn.overs_bowled or 0),
             "result": inn.result,
             "result_margin": inn.result_margin,
+            "current_striker_id": inn.current_striker_id,
+            "current_non_striker_id": inn.current_non_striker_id,
+            "free_hit_pending": inn.free_hit_pending,
             "balls": [
                 {
                     "id": b.id,
@@ -184,6 +265,16 @@ def _match_to_dict(db: Session, match: Match) -> dict:
         "toss_winner_team_id": match.toss_winner_team_id,
         "toss_decision": match.toss_decision,
         "teams": [{"id": t.id, "code": t.code, "name": t.name, "short_name": t.short_name} for t in teams],
+        "players": [
+            {
+                "id": p.id,
+                "name": p.name,
+                "role": p.role,
+                "jersey_number": p.jersey_number,
+                "team_code": team_code_by_id.get(p.team_id),
+            }
+            for p in all_players
+        ],
         "playing_xi": {
             "a": [
                 {
@@ -656,6 +747,27 @@ async def health():
     return {"status": "ok"}
 
 
+@app.get("/matches", status_code=status.HTTP_200_OK)
+async def list_matches(db: Session = Depends(get_db)):
+    """List all matches (summary) — used by the HomePage match list."""
+    matches = db.query(Match).order_by(Match.created_at.desc()).all()
+    return {
+        "matches": [
+            {
+                "id": m.id,
+                "team_a_name": m.team_a_name,
+                "team_b_name": m.team_b_name,
+                "format": m.format,
+                "overs_per_innings": m.overs_per_innings,
+                "status": m.status,
+                "result": m.result,
+                "created_at": m.created_at.isoformat() if m.created_at else None,
+            }
+            for m in matches
+        ]
+    }
+
+
 @app.post("/matches", status_code=status.HTTP_201_CREATED)
 async def create_match(match: MatchCreate, db: Session = Depends(get_db)):
     match_id = str(uuid.uuid4())
@@ -694,6 +806,7 @@ async def create_match(match: MatchCreate, db: Session = Depends(get_db)):
     db.add(team_b)
     db.commit()
     db.refresh(db_match)
+    _broadcast(match_id)
 
     return _match_to_dict(db, db_match)
 
@@ -812,6 +925,7 @@ async def toss_call(match_id: str, request: TossCallRequest, db: Session = Depen
 
     both_called = bool(toss.team_a_call) and bool(toss.team_b_call)
     db.commit()
+    _broadcast(match_id)
 
     return {
         "match_id": match_id,
@@ -838,6 +952,7 @@ async def toss_flip(match_id: str, db: Session = Depends(get_db)):
     toss.coin_result = coin_result
     toss.winner_team_id = winner_team_id
     db.commit()
+    _broadcast(match_id)
 
     return {
         "match_id": match_id,
@@ -884,6 +999,7 @@ async def toss_decision(match_id: str, request: TossDecisionRequest, db: Session
     db.add(innings)
     db.commit()
     db.refresh(innings)
+    _broadcast(match_id)
 
     return {
         "match_id": match_id,
@@ -1072,6 +1188,7 @@ async def record_ball(
     db_match.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(db_ball)
+    _broadcast(match_id)
 
     return {
         "ball_id": db_ball.id,
@@ -1180,6 +1297,7 @@ async def undo_ball(
 
     db_match.updated_at = datetime.now(timezone.utc)
     db.commit()
+    _broadcast(match_id)
 
     return {
         "message": "Ball undone",
@@ -1649,6 +1767,7 @@ async def confirm_scores(
     _require_completed_or_locked(db_match)
     _log_audit(db, db_match, db_match.initiator_session_id, "scores_confirmed", None, None)
     db.commit()
+    _broadcast(match_id)
     return {"match_id": match_id, "confirmed": True, "status": db_match.status}
 
 
@@ -1672,6 +1791,7 @@ async def lock_match(
     db.commit()
     _log_audit(db, db_match, db_match.initiator_session_id, "match_locked", None, db_match.status)
     db.commit()
+    _broadcast(match_id)
     return {"match_id": match_id, "locked": True, "status": db_match.status}
 
 
@@ -1694,6 +1814,7 @@ async def unlock_match(
     db.commit()
     _log_audit(db, db_match, db_match.initiator_session_id, "match_unlocked", None, None)
     db.commit()
+    _broadcast(match_id)
     return {"match_id": match_id, "locked": False, "status": db_match.status}
 
 
@@ -1726,6 +1847,7 @@ async def award_mvp(
         existing.awarded_by = x_session_id or db_match.initiator_session_id
         existing.awarded_at = utcnow()
         db.commit()
+        _broadcast(match_id)
         return {"id": existing.id, "player_id": existing.player_id, "points": existing.points, "updated": True}
 
     mvp = MVP(
@@ -1741,6 +1863,7 @@ async def award_mvp(
     db.refresh(mvp)
     _log_audit(db, db_match, x_session_id, "mvp_awarded", str(payload.player_id), payload.reason_summary)
     db.commit()
+    _broadcast(match_id)
     return {"id": mvp.id, "player_id": mvp.player_id, "points": mvp.points, "updated": False}
 
 
@@ -1828,7 +1951,171 @@ async def set_manual_result(
     db.commit()
     _log_audit(db, db_match, db_match.initiator_session_id, "manual_result_set", None, payload.type)
     db.commit()
+    _broadcast(match_id)
     return {"match_id": match_id, "result": label, "note": payload.note, "type": payload.type}
+
+
+# ---- WebSocket live broadcast (FR-5.1) ----
+
+@app.websocket("/ws/match/{match_id}")
+async def websocket_match(match_id: str, websocket: WebSocket):
+    """WebSocket endpoint for live match updates (FR-5.1).
+
+    On connect: verify match exists, send current match state.
+    On disconnect: clean up connection registry.
+    Broadcasts are pushed by mutation endpoints via manager.
+    """
+    db = SessionLocal()
+    try:
+        match = db.query(Match).filter(Match.id == match_id).first()
+        if not match:
+            await websocket.close(code=4004)
+            return
+    finally:
+        db.close()
+
+    await websocket.accept()
+    manager.connect(match_id, websocket)
+
+    # Send initial state
+    try:
+        db = SessionLocal()
+        try:
+            match = db.query(Match).filter(Match.id == match_id).first()
+            if match:
+                state = _match_to_dict(db, match)
+                await websocket.send_text(json.dumps({"type": "match_update", "match": state}))
+        finally:
+            db.close()
+    except WebSocketDisconnect:
+        pass
+
+    try:
+        while True:
+            # Keep connection alive; clients may send pings.
+            msg = await websocket.receive_text()
+            if msg == "ping":
+                await websocket.send_text("pong")
+    except WebSocketDisconnect:
+        pass
+    finally:
+        manager.disconnect(match_id, websocket)
+
+
+# ---- PDF Export (FR-8.4) ----
+
+def _make_pdf(lines: list[str]) -> bytes:
+    """Assemble a valid multi-page PDF from text lines (stdlib only).
+
+    Helvetica 10pt, one line per row starting at y=720, 14pt leading.
+    """
+    import zlib
+
+    page_h = 792
+    top_y = 720
+    line_h = 14
+    max_lines_per_page = 48
+
+    chunks = [lines[i:i + max_lines_per_page] for i in range(0, max(len(lines), 1), max_lines_per_page)] or [[]]
+    pages_content = []
+    for chunk in chunks:
+        ops = ["BT", "/F1 10 Tf", f"72 {top_y} Td"]
+        for ln in chunk:
+            esc = ln.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
+            ops.append(f"({esc}) Tj")
+            ops.append(f"0 -{line_h} Td")
+        ops.append("ET")
+        pages_content.append("\n".join(ops))
+
+    n_pages = len(pages_content)
+    font_id = 3 + 2 * n_pages
+    objects: dict[int, bytes] = {}
+    objects[1] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    kids = " ".join(f"{3 + i} 0 R" for i in range(n_pages))
+    objects[2] = f"<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>".encode()
+    for i, content in enumerate(pages_content):
+        page_id = 3 + i
+        content_id = 3 + n_pages + i
+        objects[page_id] = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 {page_h}] "
+            f"/Contents {content_id} 0 R /Resources << /Font << /F1 {font_id} 0 R >> >> >>"
+        ).encode()
+        data = content.encode("latin-1", "replace")
+        objects[content_id] = b"<< /Length " + str(len(data)).encode() + b" >>\nstream\n" + data + b"\nendstream"
+    objects[font_id] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+
+    buf = bytearray(b"%PDF-1.4\n")
+    offsets: dict[int, int] = {}
+    for oid in sorted(objects):
+        offsets[oid] = len(buf)
+        buf += f"{oid} 0 obj\n".encode() + objects[oid] + b"\nendobj\n"
+    xref_pos = len(buf)
+    buf += f"xref\n0 {font_id + 1}\n".encode()
+    buf += b"0000000000 65535 f \n"
+    for oid in range(1, font_id + 1):
+        buf += f"{offsets[oid]:010d} 00000 n \n".encode()
+    buf += f"trailer\n<< /Size {font_id + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF".encode()
+    return bytes(buf)
+
+
+def _build_pdf_export(match_id: str, db: Session) -> bytes:
+    """Generate a printable PDF scorecard from logged deliveries (no deps)."""
+    match = db.query(Match).filter(Match.id == match_id).first()
+    if not match:
+        return b""
+    scorecard = _build_scorecard(db, match)
+
+    # Map player ids to names for a printable card.
+    players = {p.id: p.name for p in db.query(Player).all()}
+    team_names = {"a": match.team_a_name, "b": match.team_b_name}
+
+    lines = []
+    lines.append(f"Cric-Scorer - {match.team_a_name} vs {match.team_b_name}")
+    lines.append(f"Format: {match.format}  |  Overs per innings: {match.overs_per_innings}")
+    lines.append(f"Match ID: {match.id}  |  Status: {match.status}")
+    lines.append("")
+    for inn in scorecard["innings"]:
+        batting_team = team_names.get(inn["batting_team_id"], inn["batting_team_id"])
+        lines.append(f"Innings {inn['innings_number']} - {batting_team} batting: {inn['total_runs']}/{inn['total_wickets']} ({inn['overs_bowled']} overs)")
+        lines.append("Batter                    R    B    4s   6s  Out")
+        lines.append("-" * 52)
+        for b in inn["batting"]:
+            name = players.get(b["striker_id"], f"Player {b['striker_id']}")
+            out = "yes" if b["dismissed"] else "no"
+            lines.append(f"{name[:24]:<24}  {b['runs']:>3}  {b['balls']:>3}  {b['fours']:>3}  {b['sixes']:>3}  {out}")
+        lines.append("")
+        lines.append("Bowler                    O    R    W")
+        lines.append("-" * 40)
+        for b in inn["bowling"]:
+            name = players.get(b["bowler_id"], f"Player {b['bowler_id']}")
+            overs = b["overs"]
+            lines.append(f"{name[:24]:<24}  {overs:>3}  {b['runs']:>3}  {b['wickets']:>3}")
+        lines.append("")
+        extras = inn["extras"]
+        lines.append(f"Extras: (nb {extras['nb']}, wd {extras['wd']}, bye {extras['bye']}, lb {extras['lb']}, pen {extras['penalty']})")
+        lines.append("")
+    if scorecard.get("result"):
+        lines.append(f"Result: {scorecard['result']}")
+    if match.result:
+        lines.append(f"Result: {match.result}")
+
+    return _make_pdf(lines)
+
+
+@app.get("/matches/{match_id}/export/pdf", status_code=status.HTTP_200_OK)
+async def export_pdf(
+    match_id: str,
+    db: Session = Depends(get_db),
+):
+    """FR-8.4: export the match as a printable PDF scorecard."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    pdf_bytes = _build_pdf_export(match_id, db)
+    from fastapi.responses import Response
+    return Response(content=pdf_bytes, media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="{match_id}.pdf"'
+    })
 
 
 if __name__ == "__main__":

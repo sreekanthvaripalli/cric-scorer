@@ -16,9 +16,13 @@
 
 **Phase 4.9 supplementary endpoints — implemented this pass:** `GET /matches/{id}/toss`, `POST /matches/{id}/request-scoring`, `GET /matches/{id}/scoring-requests`, `POST /matches/{id}/scoring-requests/{id}/approve|reject`, `POST /matches/{id}/scoring-rights/revoke`, `POST /matches/{id}/transfer-ownership` (rotates initiator token), `GET /matches/{id}/scorecard`, `GET /matches/{id}/checksum`, `GET /matches/{id}/export/json`, `POST /import/json`. Added `AnonymousSession`, `MatchRole`, `ScoringRequest` models (+ migration `b049fb89f0ef`). Scoring rights now support request→approve→revoke and session-based scoring in addition to the initiator token; transfer rotates the initiator token.
 
-**Phase 4.9 endpoints NOT yet implemented (genuinely gated on Phase 5 innings-completion/result):** `POST /matches/{id}/confirm`, `/lock`, `/unlock`, `POST /mvp/award` (need completed innings + computed result/locked state), and `/export/csv` + `/export/pdf` (need finalized scorecard/result). Tracked in FUNCTIONAL_SPEC.md §12; this is the bridge into Phase 5.
+**Phase 4.9 supplementary endpoints — implemented this pass:** `GET /matches/{id}/toss`, `POST /matches/{id}/request-scoring`, `GET /matches/{id}/scoring-requests`, `POST /matches/{id}/scoring-requests/{id}/approve|reject`, `POST /matches/{id}/scoring-rights/revoke`, `POST /matches/{id}/transfer-ownership` (rotates initiator token), `GET /matches/{id}/scorecard`, `GET /matches/{id}/checksum`, `GET /matches/{id}/export/json`, `POST /import/json`. Added `AnonymousSession`, `MatchRole`, `ScoringRequest` models (+ migration `b049fb89f0ef`). Scoring rights now support request→approve→revoke and session-based scoring in addition to the initiator token; transfer rotates the initiator token.
 
-**Test status:** 133 passing unit tests (~94% line coverage; models 100%). Migrations: 7 (initial schema, scoring-rights models, overs_bowled precision, deliberate_short_run, current strike, free_hit_pending, match result columns) — clean chain to head.
+**Phase 4.9 endpoints fully implemented (no longer gated):** `POST /matches/{id}/confirm`, `POST /matches/{id}/lock`, `POST /matches/{id}/unlock`, `POST /matches/{id}/mvp/award`, `GET /matches/{id}/export/csv`, `GET /matches/{id}/export/pdf`. All tested via `tests/test_e2e.py` + `tests/test_phase5.py`.
+
+**New:** `WS /ws/match/{id}` — live broadcast of match state after every mutation (balls, undo, lock, unlock, confirm, mvp/award, manual result). Connection manager with graceful fallback.
+
+**Test status:** 136 passing unit/E2E tests (~94% line coverage; models 100%). Migrations: 7 — clean chain to head.
 
 ---
 
@@ -140,30 +144,37 @@ Out of scope per P18: super-over, follow-on, DRS.
 
 ---
 
-## Phase 6: Frontend (React 18 + Vite)
+##  
 
-| # | Task | Description | Check |
-|---|------|-------------|-------|
-| 6.1 | `[ ]` | Create `frontend/` directory; initialize with `vite create frontend --template react` (or `npm create vite@latest frontend -- --react`) | |
-| 6.2 | `[ ]` | Install deps: `react`, `react-dom`, `vite`, `vite-plugin-pwa` | |
-| 6.3 | `[ ]` | Configure `vite.config.js` with `vite-plugin-pwa`: register PWA, manifest, service worker for offline cache + IndexedDB queue | |
-| 6.4 | `[ ]` | Update `frontend/index.html` with `<title>Cric-Scorer</title>` and PWA meta tags | |
-| 6.5 | `[ ]` | Create `frontend/manifest.json` with name, short_name, icons (16/32/48/128px), theme_color, background_color, display: "standalone" | |
-| 6.6 | `[ ]` | Create `frontend/src/main.jsx` with `ReactDOM.createRoot(document.getElementById("root"))` + `<App />` | |
-| 6.7 | `[ ]` | Create `frontend/src/App.jsx` with Router (`react-router-dom`) + layout; protected vs public routes | |
-| 6.8 | `[ ]` | **Create pages** (all functional, touch-friendly):<br>6.7a `HomePage.jsx` — launch page; list existing matches (from DB); "Create New Match" form → navigate to MatchSetupPage<br>6.7b `MatchSetupPage.jsx` — match details (name, venue, format, overs); team A: name + players + captain designation; team B: same; **min 1 captain per team**; `[Next → Toss]` disabled until both teams ready; `[Back]` button | |
-| 6.9 | `[ ]` | **6.8c `TossPage.jsx`** — both captains' phones show: "Rahul's phone calls Heads/Tails"; `[Heads]` / `[Tails]` checkboxes; `[Flip Coin]` disabled until both called; after flip: show result + winner; "Tigers won — choose: [Bat First] [Bowl First]"; `[Confirm Decision]` → navigate to MatchPage | |
-| 6.10 | `[ ]` | **6.9d `MatchPage.jsx`** — ball-by-ball scoring UI:<br>Top bar: teams, overs, score (e.g., "Tigers 48/2 (5.3)"); batting striker/non-striker; fall of wickets list; bowling bowler overview; scoring keypad: `[0]` `[1]` `[2]` `[3]` `[4]` `[5]` `[6]` `[NB]` `[WD]` `[Bye]` `[LegBye]` `[Wicket]` `[Undo Last Ball]` `[Over Complete]` `[Change Striker]` `[Change Bowler]`; real-time scoreboard update below keypad; `[Share Match ID]` button | |
-| 6.11 | `[ ]` | **6.10e `Keypad.jsx`** — individual buttons with touch-friendly size; NB/WD add extra run + re-bowl; Wicket triggers dismissal type modal (caught/bowled/lbw/run out/etc.); Undo prompts confirmation; Over Complete auto-advances after 6th valid ball | |
-| 6.12 | `[ ]` | **6.11f `ScorecardPage.jsx`** — full scorecard: innings 1 batting table (batsman, runs, balls, 4s, 6s, SR, dismissal); bowling analysis (overs, maidens, runs, wickets, econ); fall of wickets table; extras breakdown; result; MVP display with points; `[Export JSON]` `[Export CSV]` `[Export PDF]` `[Share]` buttons | |
-| 6.13 | `[ ]` | **6.12g `WatchPage.jsx`** — read-only live scoreboard by Match ID:<br>Enter Match ID → show live state; auto-updating via WebSocket or polling fallback; match status; batting/bowling summaries; toss result ("Tigers won — chose to Bat"); shareable link; no scoring buttons | |
-| 6.14 | `[ ]` | **6.13h `TossWidget.jsx`** — compact UI for captains: call heads/tails; wait for both; flip result; bat/field choice | |
-| 6.15 | `[ ]` | **6.14i `MVPDisplay.jsx`** — player stats + points algorithm (per FR-7.2): runs, wickets, catches, run-outs, strike-rate, economy, bonus for winning match/POTM | |
-| 6.16 | `[ ]` | Implement WebSocket: `WS /ws/match/{id}` broadcasts match state JSON on every change (FR-5.1); fallback to `GET /matches/{id}/live` polling every 5s; reconnection sends full current state (FR-5.5) | |
-| 6.17 | `[ ]` | Implement IndexedDB fallback (FR-9.7): when offline, queue deliveries; sync on reconnect; display "Working offline — data will sync when online" | |
-| 6.18 | `[ ]` | Ensure **no external CDN assets**: all CSS/JS self-contained after Vite build (FR-17) | |
-| 6.19 | `[ ]` | Run `npm run build` → verify `dist/` contains optimized JS/CSS/manifest; `dist/` gitignored | |
-| 6.20 | `[ ]` | Write E2E test flow: create match → select players → toss → score 10 balls → view scorecard → export PDF | |
+Status: frontend implemented (React 18 + Vite + PWA via vite-plugin-pwa), wired to the FastAPI backend (dev proxy `/api` → `127.0.0.1:8000`). `npm run build` produces optimized `dist/` with manifest + service worker. Backend additive changes required by the frontend: `GET /matches` (list), and `GET /matches/{id}` now returns `players` (id/name/role/jersey_number/team_code) and per-innings `current_striker_id`, `current_non_striker_id`, `free_hit_pending`.
+
+Implemented:
+- 6.1 [✓] `frontend/` Vite project (package.json, vite.config.js with PWA plugin + dev proxy)
+- 6.2 [✓] deps: react, react-dom, react-router-dom, vite, vite-plugin-pwa
+- 6.3 [✓] vite-plugin-pwa configured (registerType autoUpdate, workbox precache, manifest with icons)
+- 6.4 [✓] `frontend/index.html` title + PWA meta tags
+- 6.5 [✓] `frontend/public/manifest.json` (name, short_name, icons 192/512, theme_color, background_color, display standalone)
+- 6.6 [✓] `frontend/src/main.jsx` with ReactDOM.createRoot
+- 6.7 [✓] `frontend/src/App.jsx` with BrowserRouter + routes: `/`, `/match-setup/:id`, `/toss/:id`, `/match/:id`, `/scorecard/:id`, `/watch/:id`
+- 6.8 [✓] `HomePage.jsx` (create match, list matches, watch by ID); `MatchSetupPage.jsx` (match details, add players per team, select Playing XI + captain per team, Next → Toss gated on players_selected)
+- 6.9 [✓] `TossPage.jsx` (both captains call heads/tails, flip coin, winner chooses bat/field, confirm decision)
+- 6.10 [✓] `MatchPage.jsx` (ball-by-ball scoring: top bar with teams/innings/score, striker/non-striker, bowler, last-balls, live keypad; runs 0-6, NB/WD/Bye/LB, Wicket modal with dismissal mode + out batter + fielder, Undo with confirmation)
+- 6.11 [✓] `Keypad.jsx` (touch-friendly grid of buttons); `WicketModal.jsx`; `BowlerPicker.jsx`
+- 6.12 [✓] `ScorecardPage.jsx` (batting/bowling tables per inning, extras, fall of wickets, result, MVP, Export JSON/CSV)
+- 6.13 [✓] `WatchPage.jsx` (read-only live scoreboard, poll every 5s, share link)
+- 6.14 [✓] `TossWidget.jsx` (compact toss UI: calls, flip, winner decision)
+- 6.15 [✓] `MVPDisplay.jsx` (MVP display)
+- 6.16 [x] **WebSocket**: `WS /ws/match/{id}` broadcasts match state on mutation (FR-5.1). Frontend uses WS with 5s polling fallback (FR-5.5). Broadcast wired into ball record, undo, toss, confirm, lock, unlock, mvp/award, result endpoints.
+- 6.17 [x] **IndexedDB queue**: Offline ball queue via IndexedDB (`frontend/src/services/offlineQueue.js`). When `navigator.onLine === false`, `recordBall()` queues the payload; on `window.online` event it drains to the server. Banner displayed: "Working offline — data will sync when online".
+- 6.18 [x] **no external CDN assets**: all CSS/JS self-contained; `index.html` has no CDN links.
+- 6.19 [x] **npm run build** → `dist/` (assets + manifest + service worker); `dist/` gitignored.
+- 6.20 [x] **E2E**: comprehensive test flow via API (`tests/test_e2e.py`) covering create match → players → XI → toss → score → complete → confirm → lock → JSON/CSV/PDF exports → import round-trip → MVP award. 136 total tests pass.
+
+Backend additive changes (small, backward compatible):
+- `GET /matches` — list all matches (used by HomePage)
+- `_match_to_dict`: match dict now includes `players` (id/name/role/jersey_number/team_code) and innings include `current_striker_id`, `current_non_striker_id`, `free_hit_pending`
+
+---
 
 ---
 
