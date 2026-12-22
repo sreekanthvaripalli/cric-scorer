@@ -19,6 +19,7 @@ export default function MatchPage() {
   const [showBowlerPicker, setShowBowlerPicker] = useState(false)
   const [showUndoConfirm, setShowUndoConfirm] = useState(false)
   const [manualBowlerId, setManualBowlerId] = useState(null)
+  const [deliberateShortRun, setDeliberateShortRun] = useState(false)
 
   useEffect(() => {
     loadMatch()
@@ -146,6 +147,7 @@ export default function MatchPage() {
 
   function handleRuns(runs) {
     const boundaryType = runs === 4 ? 4 : runs === 6 ? 6 : null
+    const isDeliberate = deliberateShortRun
     recordBall({
       innings_id: state.current.innings_number,
       over_number: state.overNumber,
@@ -158,7 +160,9 @@ export default function MatchPage() {
       extra_type: null,
       is_valid_ball: true,
       boundary_type: boundaryType,
+      deliberate_short_run: isDeliberate,
     })
+    if (isDeliberate) setDeliberateShortRun(false)
   }
 
   function handleExtras(type) {
@@ -220,6 +224,7 @@ export default function MatchPage() {
         </div>
         <div>
           <button className="btn ctl" onClick={() => setShowUndoConfirm(true)}>[Undo Last Ball]</button>
+          <button className={`btn ctl ${deliberateShortRun ? 'active' : ''}`} onClick={() => setDeliberateShortRun(!deliberateShortRun)}>Deliberate SR</button>
           <button className="btn ctl">{state.current.total_wickets >= (match?.playing_xi?.a?.length || 11) - 1 || state.current.total_runs !== undefined ? '✓ Over Complete' : 'Over Complete'}</button>
         </div>
       </div>

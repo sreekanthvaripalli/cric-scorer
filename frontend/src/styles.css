@@ -240,6 +240,11 @@ body {
   background: #334155;
 }
 
+.keypad .btn.ctl.active {
+  background: #b91c1c;
+  box-shadow: inset 0 0 0 2px #ef4444;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
