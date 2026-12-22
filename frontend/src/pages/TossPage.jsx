@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { useParams, useNavigate, Link } from 'react-router-dom'
+import { useParams, useNavigate } from 'react-router-dom'
 import { api } from '../services/api.js'
 import { getToken, storeToken } from '../services/storage.js'
 
@@ -87,6 +87,7 @@ export default function TossPage() {
     <div className="page">
       <div className="topbar">
         <h1>🪙 Toss</h1>
+        <button className="btn secondary" onClick={() => navigate(`/match-setup/${id}`)}>← Back</button>
       </div>
 
       {error && <div className="error-box">{error}</div>}
@@ -151,10 +152,6 @@ export default function TossPage() {
             )}
           </>
         )}
-      </div>
-
-      <div className="card">
-        <Link to={`/match-setup/${id}`} className="btn-link">← Back to Setup</Link>
       </div>
     </div>
   )

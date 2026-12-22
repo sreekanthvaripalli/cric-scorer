@@ -260,7 +260,7 @@ export default function MatchSetupPage() {
     <div className="page">
       <div className="topbar">
         <h1>🏏 Match Setup</h1>
-        <Link to="/" className="btn-link">← Back</Link>
+        <button className="btn secondary" onClick={() => navigate('/')}>← Back</button>
       </div>
 
       {error && <div className="error-box">{error}</div>}
