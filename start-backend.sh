@@ -24,6 +24,12 @@ pip install -q -r requirements.txt
 export DATABASE_URL="${DATABASE_URL:-sqlite:///./cric_scorer.db}"
 export SECRET_KEY="${SECRET_KEY:-dev-secret-key-change-in-prod}"
 
+# Check if already running
+if lsof -i :8000 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "Backend already running at http://127.0.0.1:8000"
+  exit 0
+fi
+
 echo "Backend starting at http://127.0.0.1:8000"
 echo "API docs: http://127.0.0.1:8000/docs"
 echo "Press Ctrl+C to stop"

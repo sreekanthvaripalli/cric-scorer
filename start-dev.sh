@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start both Cric-Scorer backend and frontend (dev mode)
-set -euo pipefail
+set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -9,19 +9,38 @@ echo "=== Cric-Scorer: Starting Backend & Frontend ==="
 echo ""
 
 # --- Start Backend ---
-echo "Starting backend..."
-source "$SCRIPT_DIR/start-backend.sh" &
-BACKEND_PID=$!
+if lsof -i :8000 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "Backend already running at http://127.0.0.1:8000"
+else
+  echo "Starting backend..."
+  # Create venv if missing
+  if [ ! -d ".venv" ]; then
+    python3 -m venv .venv
+  fi
+  # Install/upgrade dependencies
+  pip install -q -r requirements.txt
+  # Run uvicorn in background properly
+  (source .venv/bin/activate && uvicorn app.main:app --reload --host 127.0.0.1 --port 8000) &
+  BACKEND_PID=$!
+  echo "Backend PID: $BACKEND_PID"
+  sleep 3
+fi
 
-# Wait a moment for backend to start
-sleep 3
+# --- Start Frontend ---
+if lsof -i :5173 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo ""
+  echo "Frontend already running at http://localhost:5173"
+else
+  echo ""
+  echo "Starting frontend..."
+  # Remove stale Vite command lock
+  rm -rf "$SCRIPT_DIR/frontend/node_modules/.vite" 2>/dev/null || true
+  (cd "$SCRIPT_DIR/frontend" && npm run dev) &
+  FRONTEND_PID=$!
+  echo "Frontend PID: $FRONTEND_PID"
+fi
 
-# Start Frontend (this will block, but backend is already backgrounded)
+# Wait for both (or Ctrl+C)
 echo ""
-echo "Starting frontend..."
-source "$SCRIPT_DIR/start-frontend.sh"
-
-# If frontend exits, also stop backend
-echo ""
-echo "Stopping backend (PID=$BACKEND_PID)..."
-kill "$BACKEND_PID" 2>/dev/null || true
+echo "Both services started. Press Ctrl+C to stop."
+wait

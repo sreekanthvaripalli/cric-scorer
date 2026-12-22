@@ -136,7 +136,7 @@ All endpoints below use the direct base URL.
 | Route | Page | Features |
 |-------|------|----------|
 | `/` | **HomePage** | Create match, list matches, watch by ID, import JSON |
-| `/match-setup/:id` | **MatchSetupPage** | Add players per team, select Playing XI + captain |
+| `/match-setup/:id` | **MatchSetupPage** | Add players per team, then select Playing XI + designate **captain** (click "Captain" button next to any XI player) per team |
 | `/toss/:id` | **TossPage** | Both captains call, flip coin, winner chooses bat/field |
 | `/match/:id` | **MatchPage** | Ball-by-ball scoring: runs 0–6, NB/WD/Bye/LB, Wicket modal, Undo, **WebSocket live updates**, **offline queue (IndexedDB)**, bowler picker |
 | `/scorecard/:id` | **ScorecardPage** | Full scorecard, batting/bowling tables, FoW, extras, result, MVP, Export JSON/CSV/PDF |

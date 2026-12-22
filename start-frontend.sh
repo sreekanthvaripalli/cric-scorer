@@ -15,6 +15,15 @@ if [ ! -d "node_modules" ]; then
   npm install
 fi
 
+# Remove stale Vite command lock (avoids "Found another Vite dev process" error)
+rm -rf "$FRONTEND_DIR/node_modules/.vite" 2>/dev/null || true
+
+# Check if already running
+if lsof -i :5173 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "Frontend already running at http://localhost:5173"
+  exit 0
+fi
+
 echo "Frontend starting at http://localhost:5173"
 echo "Proxy: /api → http://127.0.0.1:8000"
 echo "Press Ctrl+C to stop"
