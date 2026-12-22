@@ -34,7 +34,9 @@ export const api = {
   tossCall: (matchId, payload) =>
     req(`/matches/${matchId}/toss/call`, { method: 'POST', body: payload }),
 
-  tossFlip: (matchId) => req(`/matches/${matchId}/toss/flip`, { method: 'POST' }),
+  tossFlip: (matchId, payload) => req(`/matches/${matchId}/toss/flip`, { method: 'POST', body: payload }),
+
+  resetToss: (matchId) => req(`/matches/${matchId}/toss/reset`, { method: 'POST' }),
 
   tossDecision: (matchId, payload) =>
     req(`/matches/${matchId}/toss/decision`, { method: 'POST', body: payload }),

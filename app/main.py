@@ -936,18 +936,26 @@ async def toss_call(match_id: str, request: TossCallRequest, db: Session = Depen
     }
 
 
+class TossFlipRequest(BaseModel):
+    coin_result: Optional[str] = None  # optional: "heads" or "tails" (frontend-determined)
+
+
 @app.post("/matches/{match_id}/toss/flip", status_code=status.HTTP_200_OK)
-async def toss_flip(match_id: str, db: Session = Depends(get_db)):
+async def toss_flip(match_id: str, request: Optional[TossFlipRequest] = None, db: Session = Depends(get_db)):
     db_match = db.query(Match).filter(Match.id == match_id).first()
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
     toss = db.query(Toss).filter(Toss.match_id == match_id).first()
-    if not toss or not toss.team_a_call or not toss.team_b_call:
-        raise HTTPException(status_code=400, detail="Both captains must call before flip")
+    if not toss or not (toss.team_a_call or toss.team_b_call):
+        raise HTTPException(status_code=400, detail="One captain must call before flip")
 
-    coin_result = secrets.choice(["heads", "tails"])
-    winner_team_id = "a" if toss.team_a_call == coin_result else "b"
+    # If the frontend specifies the result (where the coin stopped), use it; otherwise flip randomly
+    coin_result = (request.coin_result if request and request.coin_result in ("heads", "tails") else None) or secrets.choice(["heads", "tails"])
+    if toss.team_a_call:
+        winner_team_id = "a" if toss.team_a_call == coin_result else "b"
+    else:
+        winner_team_id = "b" if toss.team_b_call == coin_result else "a"
 
     toss.coin_result = coin_result
     toss.winner_team_id = winner_team_id
@@ -1008,6 +1016,30 @@ async def toss_decision(match_id: str, request: TossDecisionRequest, db: Session
         "match_status": db_match.status,
         "innings_1_started": True,
     }
+
+
+@app.post("/matches/{match_id}/toss/reset", status_code=status.HTTP_200_OK)
+async def reset_toss(match_id: str, db: Session = Depends(get_db)):
+    """Reset the toss so captains can call heads/tails again (only before a decision starts innings)."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+
+    # Don't allow reset once innings have started (decision already confirmed)
+    if db_match.status == "in_progress" and db_match.batting_team_id:
+        raise HTTPException(status_code=400, detail="Cannot reset toss after the match has started")
+
+    toss = db.query(Toss).filter(Toss.match_id == match_id).first()
+    if toss:
+        toss.team_a_call = ""
+        toss.team_b_call = ""
+        toss.coin_result = ""
+        toss.winner_team_id = None
+        toss.toss_decision = None
+        db.commit()
+        _broadcast(match_id)
+
+    return {"match_id": match_id, "reset": True}
 
 
 @app.post("/matches/{match_id}/balls", status_code=status.HTTP_201_CREATED)
