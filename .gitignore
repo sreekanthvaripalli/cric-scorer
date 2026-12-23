@@ -68,3 +68,4 @@ logs/
 *.bak
 *.tmp
 *.orig
+clear_db.py

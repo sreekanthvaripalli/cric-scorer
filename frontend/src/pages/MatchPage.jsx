@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { api } from '../services/api.js'
 import { getToken } from '../services/storage.js'
@@ -12,6 +12,7 @@ export default function MatchPage() {
   const { id } = useParams()
   const navigate = useNavigate()
   const [match, setMatch] = useState(null)
+  const [scorecard, setScorecard] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [offline, setOffline] = useState(false)
@@ -19,17 +20,16 @@ export default function MatchPage() {
   const [showBowlerPicker, setShowBowlerPicker] = useState(false)
   const [showUndoConfirm, setShowUndoConfirm] = useState(false)
   const [manualBowlerId, setManualBowlerId] = useState(null)
+  const [showStrikeEdit, setShowStrikeEdit] = useState(false)
   const [deliberateShortRun, setDeliberateShortRun] = useState(false)
 
   useEffect(() => {
     loadMatch()
-    const timer = setInterval(() => loadMatch(), 5000)
-    // WebSocket for live updates (falls back to polling if WS unavailable)
+    // WebSocket for live updates (with polling fallback in ws.js)
     const socket = openMatchSocket(id, (newMatch) => {
       setMatch(newMatch)
     })
     return () => {
-      clearInterval(timer)
       socket.close()
     }
   }, [id])
@@ -37,8 +37,9 @@ export default function MatchPage() {
   async function loadMatch() {
     setLoading(true)
     try {
-      const data = await api.getMatch(id)
-      setMatch(data)
+      const [mData, sData] = await Promise.all([api.getMatch(id), api.getScorecard(id).catch(() => null)])
+      setMatch(mData)
+      setScorecard(sData)
     } catch (e) {
       setError(e.message)
     } finally {
@@ -91,16 +92,84 @@ export default function MatchPage() {
       bowler,
       battingTeamCode,
       bowlingTeamCode,
-      battingName: match.team_a_name === current.batting_team_id ? match.team_a_name : match.team_b_name,
-      bowlingName: match.team_a_name === current.bowling_team_id ? match.team_a_name : match.team_b_name,
+      battingName: current.batting_team_id === 'a' ? match.team_a_name : match.team_b_name,
+      bowlingName: current.bowling_team_id === 'a' ? match.team_a_name : match.team_b_name,
     }
   }
 
   const state = getCurrentState()
 
+  const curInnScorecard = scorecard?.innings?.find((i) => i.innings_number === state?.current?.innings_number)
+
+  const outBatterIds = useMemo(() => {
+    if (!state?.balls) return new Set()
+    return new Set(state.balls.filter((b) => b.is_wicket && b.out_batter_id).map((b) => b.out_batter_id))
+  }, [state?.balls])
+
+  // Bowling team's players from the playing XI (for auto-defaulting the bowler)
+  const bowlingXiPlayers = useMemo(() => {
+    if (!match) return []
+    const code = state?.current?.bowling_team_id
+    if (!code) return []
+    const xi = match.playing_xi?.[code] || []
+    const fromXi = xi
+      .map((px) => players.find((p) => p.id === px.player_id))
+      .filter(Boolean)
+    if (fromXi.length >= 1) return fromXi
+    return players.filter((p) => p.team_code === code)
+  }, [match, state])
+
+  // All batting-team players (for striker/non-striker selection). The backend
+  // accepts any batting-team batter here, so offer the whole team rather than
+  // only the XI subset (the XI governs batting order, not eligibility to be on strike).
+  const battingXiPlayers = useMemo(() => {
+    if (!match) return []
+    const code = state?.current?.batting_team_id
+    if (!code) return []
+    const fromTeam = players.filter((p) => p.team_code === code)
+    if (fromTeam.length > 0) return fromTeam
+    // Fallback: whatever the XI contains (e.g. if player team_code is missing)
+    const xi = match.playing_xi?.[code] || []
+    return xi.map((px) => players.find((p) => p.id === px.player_id)).filter(Boolean)
+  }, [match, state])
+
   function resolveBowlerId() {
     if (manualBowlerId) return manualBowlerId
-    return state?.bowler ? state.bowler.id : null
+    if (state?.bowler) return state.bowler.id
+    // First ball of an innings (or new innings): auto-default to the first
+    // bowler of the bowling team so we never send a null bowler_id.
+    const bowlers = bowlingXiPlayers
+    return bowlers.length > 0 ? bowlers[0].id : null
+  }
+
+  async function setStrike(strikerId, nonStrikerId) {
+    if (!strikerId) return
+    // If non-striker not set, pick another batter from the XI (prefer a different one)
+    if (!nonStrikerId || nonStrikerId === strikerId) {
+      const alt = battingXiPlayers.find((p) => p.id !== strikerId)
+      if (!alt) return
+      nonStrikerId = alt.id
+    }
+    if (strikerId === nonStrikerId) return
+    setError(null)
+    // Optimistically update local state so the UI reflects the selection immediately
+    setMatch((prev) => {
+      if (!prev) return prev
+      const innings = (prev.innings || []).map((inn) =>
+        inn.status === 'in_progress'
+          ? { ...inn, current_striker_id: strikerId, current_non_striker_id: nonStrikerId }
+          : inn
+      )
+      return { ...prev, innings }
+    })
+    try {
+      await api.setStrike(id, { striker_id: strikerId, non_striker_id: nonStrikerId })
+      await loadMatch()
+    } catch (e) {
+      setError(e.message)
+      // Revert optimistic update on failure
+      await loadMatch()
+    }
   }
 
   async function recordBall(payload) {
@@ -131,6 +200,16 @@ export default function MatchPage() {
     }
   }
 
+  async function endInnings() {
+    const token = getToken(id)
+    setError(null)
+    try {
+      await api.endInnings(id, token)
+      await loadMatch()
+    } catch (e) {
+      setError(e.message)
+    }
+  }
   async function undoLast() {
     if (!state?.lastBall) return
     setError(null)
@@ -201,32 +280,26 @@ export default function MatchPage() {
 
   function renderKeypad() {
     if (!state || !state.current) return null
-    const bowlerId = resolveBowlerId()
     return (
       <div className="keypad">
-        <div>
-          <button className="btn run" onClick={() => handleRuns(0)}>[0]</button>
-          <button className="btn run" onClick={() => handleRuns(1)}>[1]</button>
-          <button className="btn run" onClick={() => handleRuns(2)}>[2]</button>
-          <button className="btn run" onClick={() => handleRuns(3)}>[3]</button>
-          <button className="btn run" onClick={() => handleRuns(4)}>[4]</button>
-        </div>
-        <div>
-          <button className="btn run" onClick={() => handleRuns(5)}>[5]</button>
-          <button className="btn run" onClick={() => handleRuns(6)}>[6]</button>
-          <button className="btn extra" onClick={() => handleExtras('nb')}>[NB]</button>
-          <button className="btn extra" onClick={() => handleExtras('wd')}>[WD]</button>
-        </div>
-        <div>
-          <button className="btn extra" onClick={() => handleExtras('bye')}>[Bye]</button>
-          <button className="btn extra" onClick={() => handleExtras('lb')}>[LB]</button>
-          <button className="btn wicket" onClick={() => startWicket()}>[Wicket]</button>
-        </div>
-        <div>
-          <button className="btn ctl" onClick={() => setShowUndoConfirm(true)}>[Undo Last Ball]</button>
-          <button className={`btn ctl ${deliberateShortRun ? 'active' : ''}`} onClick={() => setDeliberateShortRun(!deliberateShortRun)}>Deliberate SR</button>
-          <button className="btn ctl">{state.current.total_wickets >= (match?.playing_xi?.a?.length || 11) - 1 || state.current.total_runs !== undefined ? '✓ Over Complete' : 'Over Complete'}</button>
-        </div>
+        <button className="btn run" onClick={() => handleRuns(0)}>0</button>
+        <button className="btn run" onClick={() => handleRuns(1)}>1</button>
+        <button className="btn run" onClick={() => handleRuns(2)}>2</button>
+        <button className="btn run" onClick={() => handleRuns(3)}>3</button>
+
+        <button className="btn run" onClick={() => handleRuns(4)}>4</button>
+        <button className="btn run" onClick={() => handleRuns(5)}>5</button>
+        <button className="btn run" onClick={() => handleRuns(6)}>6</button>
+        <button className="btn wicket" onClick={() => startWicket()}>W</button>
+
+        <button className="btn extra" onClick={() => handleExtras('nb')}>NB</button>
+        <button className="btn extra" onClick={() => handleExtras('wd')}>WD</button>
+        <button className="btn extra" onClick={() => handleExtras('bye')}>Bye</button>
+        <button className="btn extra" onClick={() => handleExtras('lb')}>LB</button>
+
+        <button className="btn ctl" onClick={() => setShowUndoConfirm(true)}>Undo</button>
+        <button className={`btn ctl ${deliberateShortRun ? 'active' : ''}`} onClick={() => setDeliberateShortRun(!deliberateShortRun)}>Short Run</button>
+        <button className="btn danger span-2" onClick={endInnings}>End Innings</button>
       </div>
     )
   }
@@ -234,7 +307,10 @@ export default function MatchPage() {
   if (loading) return <div className="page" style={{ textAlign: 'center', paddingTop: '4rem' }}>Loading…</div>
   if (!match) return <div className="page" style={{ textAlign: 'center', paddingTop: '4rem' }}>{error || 'Match not found'}</div>
 
-  const needBowler = state && state.current && state.ballNumber === 1 && state.current.status === 'in_progress' && !resolveBowlerId()
+  // Show the bowler picker on the first ball of an innings (so the scorer can
+// pick/change the bowler). A default bowler is auto-selected in the background
+// so a valid bowler_id is always sent, but the picker stays available.
+  const needBowler = state && state.current && state.ballNumber === 1 && state.current.status === 'in_progress'
 
   return (
     <div className="page-wide">
@@ -254,44 +330,71 @@ export default function MatchPage() {
         </div>
       )}
 
-      {state && (
+      {state && (() => {
+        const totalValidBalls = Math.round(Number(state.current.overs_bowled || 0) * state.ballsPerOver)
+        const formattedOvers = `${Math.floor(totalValidBalls / state.ballsPerOver)}.${totalValidBalls % state.ballsPerOver}`
+        return (
         <>
         <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <div style={{ fontSize: '0.8rem' }}>
-              Innings {state.current.innings_number} · Batting: {state.battingName}
-              {state.current.target_runs && <span style={{ marginLeft: '0.5rem' }}>Target: {state.current.target_runs}</span>}
+          <div className="score-header">
+            <div className="score-meta">
+              <div><strong>Innings {state.current.innings_number}</strong> · Batting: {state.battingName}</div>
+              {state.current.target_runs && <div>Target: <strong>{state.current.target_runs}</strong></div>}
             </div>
-            <div style={{ textAlign: 'right' }}>
-              <div className="scoreline">
-                {state.current.total_runs}/{state.current.total_wickets}
-              </div>
-              <div className="sub">
-                {Math.floor(state.current.overs_bowled)}.{Math.round((state.current.overs_bowled % 1) * state.ballsPerOver)}
-                ov
-              </div>
+            <div className="scoreline">
+              {state.current.total_runs}/{state.current.total_wickets}
+              <span className="sub">({formattedOvers} ov)</span>
             </div>
           </div>
           <hr style={{ border: 'none', borderTop: '1px solid var(--line)', margin: '0.75rem 0' }} />
-          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <div className="card" style={{ padding: '0.6rem', background: '#f1f5f9' }}>
+          <div className="crease-grid">
+            <div className="crease-player">
               <div className="muted">Striker</div>
-              <div style={{ fontWeight: '700' }}>{playerName(state.strikerId)}</div>
+              <div className="name">{playerName(state.strikerId)}</div>
+              {showStrikeEdit && (
+                <select
+                  className="btn small secondary"
+                  style={{ marginTop: '0.35rem', width: '100%' }}
+                  value={state.strikerId ?? ''}
+                  onChange={(e) => setStrike(parseInt(e.target.value, 10), state.nonStrikerId)}
+                >
+                  <option value="">Select striker…</option>
+                  {battingXiPlayers.filter((p) => !outBatterIds.has(p.id)).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              )}
             </div>
-            <div className="card" style={{ padding: '0.6rem', background: '#f1f5f9' }}>
+            <div className="crease-player">
               <div className="muted">Non-Striker</div>
-              <div style={{ fontWeight: '700' }}>{playerName(state.nonStrikerId)}</div>
+              <div className="name">{playerName(state.nonStrikerId)}</div>
+              {showStrikeEdit && (
+                <select
+                  className="btn small secondary"
+                  style={{ marginTop: '0.35rem', width: '100%' }}
+                  value={state.nonStrikerId ?? ''}
+                  onChange={(e) => setStrike(state.strikerId, parseInt(e.target.value, 10))}
+                >
+                  <option value="">Select non-striker…</option>
+                  {battingXiPlayers.filter((p) => !outBatterIds.has(p.id)).map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              )}
             </div>
-            {state.current.free_hit_pending && (
-              <div className="banner freehit">FREE HIT</div>
-            )}
+            <button className="btn small secondary crease-edit-btn" onClick={() => setShowStrikeEdit(!showStrikeEdit)}>
+              {showStrikeEdit ? 'Done' : 'Edit strike'}
+            </button>
           </div>
+          {state.current.free_hit_pending && (
+            <div className="banner freehit" style={{ marginTop: '0.75rem', marginBottom: 0 }}>FREE HIT</div>
+          )}
           <hr style={{ border: 'none', borderTop: '1px solid var(--line)', margin: '0.75rem 0' }} />
-          <div className="fh">
+          <div className="fh" style={{ alignItems: 'center' }}>
             <div style={{ flex: 1 }}>
               <div className="muted">Current Bowler</div>
               <div style={{ fontWeight: '700', fontSize: '1.05rem' }}>
-                {state.bowler ? playerName(state.bowler.id) : manualBowlerId ? 'Picked' : '—'}
+                {resolveBowlerId() ? playerName(resolveBowlerId()) : '—'}
               </div>
             </div>
             {needBowler && (
@@ -301,10 +404,12 @@ export default function MatchPage() {
         </div>
 
         <div className="card">
-          <div style={{ marginBottom: '0.75rem' }}>
-            <span className="muted" style={{ fontSize: '0.75rem' }}>Last balls</span>
-            <div className="ball-log">
-              {state.balls.slice(-6).map((b) => {
+          <div className="section-label first">Last balls</div>
+          <div className="ball-log">
+            {state.balls.length === 0 ? (
+              <div className="muted">No deliveries yet</div>
+            ) : (
+              state.balls.slice(-6).map((b) => {
                 let label = String(b.runs_batter + (b.runs_extras || 0))
                 let cls = ''
                 if (b.is_wicket) { label = 'W'; cls = 'w' }
@@ -312,37 +417,81 @@ export default function MatchPage() {
                 else if (b.boundary_type === '4' || b.boundary_type === 4) cls = 'b4'
                 else if (b.boundary_type === '6' || b.boundary_type === 6) cls = 'b6'
                 return <span key={b.id} className={cls}>{label}</span>
-              })}
-            </div>
+              })
+            )}
           </div>
         </div>
 
-        {needBowler && state.current && (
+        {curInnScorecard && (
+          <div className="card">
+            <div className="section-label first">Batting</div>
+            <div className="table-wrap">
+              <table className="stats">
+                <thead>
+                  <tr>
+                    <th>Batter</th>
+                    <th className="num">R</th>
+                    <th className="num">B</th>
+                    <th className="num">4s</th>
+                    <th className="num">6s</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {curInnScorecard.batting.map((b) => (
+                    <tr key={b.striker_id}>
+                      <td className="player-col">{playerName(b.striker_id)}{b.striker_id === state?.strikerId ? ' *' : ''}</td>
+                      <td className="num">{b.runs}</td>
+                      <td className="num">{b.balls}</td>
+                      <td className="num">{b.fours}</td>
+                      <td className="num">{b.sixes}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="section-label">Bowling</div>
+            <div className="table-wrap">
+              <table className="stats">
+                <thead>
+                  <tr>
+                    <th>Bowler</th>
+                    <th className="num">O</th>
+                    <th className="num">R</th>
+                    <th className="num">W</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {curInnScorecard.bowling.map((bw) => (
+                    <tr key={bw.bowler_id}>
+                      <td className="player-col">{playerName(bw.bowler_id)}</td>
+                      <td className="num">{Math.floor(bw.overs / state.ballsPerOver)}.{bw.overs % state.ballsPerOver}</td>
+                      <td className="num">{bw.runs}</td>
+                      <td className="num">{bw.wickets}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+        {needBowler && (
           <div style={{ marginBottom: '1rem', textAlign: 'center' }}>
             <p className="muted">Select bowler for over {state.overNumber}</p>
-            {state.current.bowling_team_id === 'a' ? (
-              <BowlerPicker
-                open={showBowlerPicker}
-                onClose={() => setShowBowlerPicker(false)}
-                onSelect={handleBowlerSelect}
-                players={players.filter((p) => p.team_code === 'b')}
-              />
-            ) : (
-              <BowlerPicker
-                open={showBowlerPicker}
-                onClose={() => setShowBowlerPicker(false)}
-                onSelect={handleBowlerSelect}
-                players={players.filter((p) => p.team_code === 'a')}
-              />
-            )}
+            <BowlerPicker
+              open={showBowlerPicker}
+              onClose={() => setShowBowlerPicker(false)}
+              onSelect={handleBowlerSelect}
+              players={players.filter((p) => p.team_code === state.current.bowling_team_id)}
+            />
           </div>
         )}
 
-        <div style={{ marginBottom: '1rem', textAlign: 'center' }}>
+        <div style={{ marginBottom: '1rem' }}>
           {renderKeypad()}
         </div>
         </>
-      )}
+        )
+      })()}
 
       <WicketModal
         open={showWicketModal}
@@ -355,6 +504,7 @@ export default function MatchPage() {
         nonStrikerId={state?.nonStrikerId}
         bowlingTeamCode={state?.bowlingTeamCode}
         players={players}
+        bowlerId={resolveBowlerId()}
       />
 
       {showUndoConfirm && (

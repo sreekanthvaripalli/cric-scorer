@@ -10,8 +10,8 @@ export default function HomePage() {
   const [form, setForm] = useState({
     team_a_name: '',
     team_b_name: '',
-    format: 'T20',
-    overs_per_innings: 20,
+    format: 'Custom',
+    overs_per_innings: 6,
   })
   const [error, setError] = useState(null)
   const navigate = useNavigate()
@@ -66,6 +66,14 @@ export default function HomePage() {
 
   function handleChange(e) {
     const { name, value, type } = e.target
+    if (name === 'format') {
+      let overs = form.overs_per_innings
+      if (value === 'T20') overs = 20
+      else if (value === 'ODI') overs = 50
+      else if (value === 'Test') overs = 0
+      setForm({ ...form, format: value, overs_per_innings: overs })
+      return
+    }
     setForm({ ...form, [name]: type === 'number' ? Number(value) : value })
   }
 
@@ -92,16 +100,16 @@ export default function HomePage() {
           <div className="row">
             <div className="field">
               <label>Format</label>
-              <select name="format" value={form.format} onChange={handleChange}>
-                <option value="T20">T20</option>
-                <option value="ODI">ODI</option>
-                <option value="Test">Test</option>
-                <option value="Custom">Custom</option>
-              </select>
+                <select name="format" value={form.format} onChange={handleChange}>
+                  <option value="Custom">Custom</option>
+                  <option value="T20">T20</option>
+                  <option value="ODI">ODI</option>
+                  <option value="Test">Test</option>
+                </select>
             </div>
             <div className="field">
               <label>Overs / Innings</label>
-              <input type="number" name="overs_per_innings" min="1" max="500" value={form.overs_per_innings} onChange={handleChange} />
+              <input type="number" name="overs_per_innings" min="0" max="500" value={form.overs_per_innings} onChange={handleChange} disabled={form.format === 'Test'} />
             </div>
           </div>
           <button className="btn" type="submit" disabled={creating || !form.team_a_name || !form.team_b_name}>

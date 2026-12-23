@@ -1,15 +1,17 @@
 import React, { useState, useEffect } from 'react'
-import { useParams, useNavigate, Link } from 'react-router-dom'
+import { useParams, Link } from 'react-router-dom'
 import { api } from '../services/api.js'
 import { openMatchSocket } from '../services/ws.js'
 
+const BOWLER_CREDITED_MODES = new Set(['bowled', 'caught', 'lbw', 'stumped', 'hit wicket', 'hit_wicket'])
+
 export default function WatchPage() {
   const { id } = useParams()
-  const navigate = useNavigate()
   const [match, setMatch] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [lastUpdated, setLastUpdated] = useState(null)
+  const [copied, setCopied] = useState(false)
 
   useEffect(() => {
     loadMatch()
@@ -39,13 +41,27 @@ export default function WatchPage() {
   }
 
   const playersMap = new Map((match?.players || []).map((p) => [p.id, p]))
-  const playerName = (pid) => playersMap.get(pid)?.name || `Player ${pid}`
+  const playerName = (pid) => {
+    if (pid == null) return '—'
+    return playersMap.get(pid)?.name || `Player ${pid}`
+  }
+
+  const ballsPerOver = match?.balls_per_over || 6
+
+  function formatBallsAsOvers(validBalls) {
+    const count = validBalls || 0
+    return `${Math.floor(count / ballsPerOver)}.${count % ballsPerOver}`
+  }
 
   function formatOvers(overs) {
     if (!overs) return '0.0'
-    const whole = Math.floor(overs)
-    const frac = Math.round((overs - whole) * 10)
-    return `${whole}.${frac}`
+    return formatBallsAsOvers(Math.round(Number(overs) * ballsPerOver))
+  }
+
+  function statusBadgeClass(status) {
+    if (status === 'in_progress') return 'badge live'
+    if (status === 'completed' || status === 'locked') return 'badge done'
+    return 'badge'
   }
 
   function getCurrentState() {
@@ -54,30 +70,98 @@ export default function WatchPage() {
     const current = inningsList.find((i) => i.status === 'in_progress') || inningsList[inningsList.length - 1] || null
     if (!current) return null
 
-    const balls = current.balls || []
-    const sorted = [...balls].sort((a, b) => a.over_number - b.over_number || a.ball_number - b.ball_number)
-    const lastOverNum = sorted.length ? Math.max(...sorted.map((b) => b.over_number)) : 0
-    const validInLastOver = sorted.filter((b) => b.over_number === lastOverNum && b.is_valid_ball).length
-    let overNumber, ballNumber
-    if (!sorted.length) {
-      overNumber = 1
-      ballNumber = 1
-    } else if (validInLastOver >= (match.balls_per_over || 6)) {
-      overNumber = lastOverNum + 1
-      ballNumber = 1
-    } else {
-      overNumber = lastOverNum
-      ballNumber = sorted.filter((b) => b.over_number === lastOverNum).length + 1
+    const balls = [...(current.balls || [])].sort(
+      (a, b) => a.over_number - b.over_number || a.ball_number - b.ball_number
+    )
+    const battingCode = current.batting_team_id
+    const bowlingCode = current.bowling_team_id
+    const battingTeamName = battingCode === 'a' ? match.team_a_name : match.team_b_name
+
+    // Build batting rows from deliveries (striker stats only) + XI fallback order.
+    const battingStats = new Map()
+    const outIds = new Set()
+    for (const ball of balls) {
+      if (ball.is_wicket && ball.out_batter_id != null) {
+        outIds.add(ball.out_batter_id)
+      }
+      if (ball.striker_id == null) continue
+      const row = battingStats.get(ball.striker_id) || {
+        playerId: ball.striker_id,
+        runs: 0,
+        balls: 0,
+        fours: 0,
+        sixes: 0,
+        dismissed: false,
+      }
+      row.runs += ball.runs_batter || 0
+      if (ball.is_valid_ball) row.balls += 1
+      if (ball.boundary_type === '4' || ball.boundary_type === 4) row.fours += 1
+      if (ball.boundary_type === '6' || ball.boundary_type === 6) row.sixes += 1
+      if (ball.is_wicket && (ball.out_batter_id == null || ball.out_batter_id === ball.striker_id)) {
+        row.dismissed = true
+      }
+      battingStats.set(ball.striker_id, row)
     }
+
+    const battingOrderIds = (match.playing_xi?.[battingCode] || []).map((px) => px.player_id)
+    const seenBatters = new Set()
+    const battingRows = []
+    for (const pid of [...battingOrderIds, ...battingStats.keys()]) {
+      if (seenBatters.has(pid)) continue
+      seenBatters.add(pid)
+      const stats = battingStats.get(pid)
+      if (!stats) continue
+      battingRows.push({
+        ...stats,
+        dismissed: stats.dismissed || outIds.has(pid),
+      })
+    }
+
+    // Build bowling rows from deliveries.
+    const bowlingStats = new Map()
+    for (const ball of balls) {
+      if (ball.bowler_id == null) continue
+      const row = bowlingStats.get(ball.bowler_id) || {
+        playerId: ball.bowler_id,
+        validBalls: 0,
+        runs: 0,
+        wickets: 0,
+        extras: 0,
+      }
+      if (ball.is_valid_ball) row.validBalls += 1
+      row.runs += ball.runs_batter || 0
+      if (ball.extra_type !== 'bye' && ball.extra_type !== 'penalty') {
+        row.runs += ball.runs_extras || 0
+      }
+      if (ball.extra_type) {
+        row.extras = (row.extras || 0) + (ball.runs_extras || 0)
+      }
+      if (ball.is_wicket && BOWLER_CREDITED_MODES.has((ball.dismissal_mode || '').toLowerCase())) {
+        row.wickets += 1
+      }
+      bowlingStats.set(ball.bowler_id, row)
+    }
+
+    const bowlingRows = [...bowlingStats.values()]
 
     return {
       current,
-      balls: sorted,
-      overNumber,
-      ballNumber,
+      balls,
+      battingCode,
+      bowlingCode,
+      battingTeamName,
+      battingRows,
+      bowlingRows,
       strikerId: current.current_striker_id,
       nonStrikerId: current.current_non_striker_id,
     }
+  }
+
+  function handleShare() {
+    navigator.clipboard?.writeText(window.location.href).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    }).catch(() => {})
   }
 
   const state = getCurrentState()
@@ -89,156 +173,171 @@ export default function WatchPage() {
     <div className="page-wide">
       <div className="topbar">
         <h1>🏏 Watch Match</h1>
+        <button className="btn secondary" onClick={() => navigate('/')}>← Back</button>
       </div>
 
       {error && <div className="error-box">{error}</div>}
 
       <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <div className="score-header">
           <div>
             <strong>{match.team_a_name} vs {match.team_b_name}</strong>
             <div className="muted">{match.format} · {match.overs_per_innings} ov · ID: {match.id.slice(0, 8)}</div>
           </div>
-          <div style={{ textAlign: 'right' }}>
-            <div className="muted">Status: <strong>{match.status}</strong></div>
-            {match.result && <div className="banner result" style={{ marginTop: '0.5rem' }}>{match.result}</div>}
-          </div>
+          <span className={statusBadgeClass(match.status)}>
+            {match.status.replace('_', ' ')}
+          </span>
         </div>
         {match.toss && match.toss.coin_result && (
           <div className="muted" style={{ marginTop: '0.5rem' }}>
             Toss: {match.toss.winner_team_id === 'a' ? match.team_a_name : match.team_b_name} won — chose to {match.toss.toss_decision}
           </div>
         )}
+        {match.result && (
+          <div className="banner result" style={{ marginTop: '0.65rem', marginBottom: 0 }}>
+            {match.result}
+          </div>
+        )}
       </div>
 
-      {state && (
+      {state ? (
         <>
-        <div className="card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <div style={{ fontSize: '0.8rem' }}>
-              Innings {state.current.innings_number} · Batting: {state.current.batting_team_id === 'a' ? match.team_a_name : match.team_b_name}
-              {state.current.target_runs && <span style={{ marginLeft: '0.5rem' }}>Target: {state.current.target_runs}</span>}
-            </div>
-            <div style={{ textAlign: 'right' }}>
+          <div className="card">
+            <div className="score-header">
+              <div className="score-meta">
+                <div><strong>Innings {state.current.innings_number}</strong> · Batting: {state.battingTeamName}</div>
+                {state.current.target_runs && <div>Target: <strong>{state.current.target_runs}</strong></div>}
+              </div>
               <div className="scoreline">
                 {state.current.total_runs}/{state.current.total_wickets}
-              </div>
-              <div className="sub">
-                {formatOvers(state.current.overs_bowled)} ov
+                <span className="sub">({formatOvers(state.current.overs_bowled)} ov)</span>
               </div>
             </div>
-          </div>
-          <hr style={{ border: 'none', borderTop: '1px solid var(--line)', margin: '0.75rem 0' }} />
-          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            <div className="card" style={{ padding: '0.6rem', background: '#f1f5f9' }}>
-              <div className="muted">Striker</div>
-              <div style={{ fontWeight: '700' }}>{playerName(state.strikerId)}</div>
-            </div>
-            <div className="card" style={{ padding: '0.6rem', background: '#f1f5f9' }}>
-              <div className="muted">Non-Striker</div>
-              <div style={{ fontWeight: '700' }}>{playerName(state.nonStrikerId)}</div>
+            <hr style={{ border: 'none', borderTop: '1px solid var(--line)', margin: '0.75rem 0' }} />
+            <div className="crease-grid two-col">
+              <div className="crease-player">
+                <div className="muted">Striker</div>
+                <div className="name">{playerName(state.strikerId)}</div>
+              </div>
+              <div className="crease-player">
+                <div className="muted">Non-Striker</div>
+                <div className="name">{playerName(state.nonStrikerId)}</div>
+              </div>
             </div>
             {state.current.free_hit_pending && (
-              <div className="banner freehit">FREE HIT</div>
+              <div className="banner freehit" style={{ marginTop: '0.75rem', marginBottom: 0 }}>FREE HIT</div>
             )}
           </div>
-        </div>
 
-        <div className="card">
-          <h4>Recent Deliveries</h4>
-          <div className="ball-log">
-            {state.balls.slice(-6).map((b) => {
-              let label = String(b.runs_batter + (b.runs_extras || 0))
-              let cls = ''
-              if (b.is_wicket) { label = 'W'; cls = 'w' }
-              else if (b.extra_type) { cls = 'ex'; label = b.extra_type.toUpperCase() + (b.runs_extras > 1 ? `+${b.runs_extras}` : '') }
-              else if (b.boundary_type === '4' || b.boundary_type === 4) cls = 'b4'
-              else if (b.boundary_type === '6' || b.boundary_type === 6) cls = 'b6'
-              return <span key={b.id} className={cls}>{label}</span>
-            })}
-          </div>
-        </div>
+          <div className="card">
+            <div className="section-label first">Batting</div>
+            {state.battingRows.length === 0 ? (
+              <p className="muted" style={{ margin: 0 }}>No batting stats yet.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="stats">
+                  <thead>
+                    <tr>
+                      <th>Batter</th>
+                      <th className="num">R</th>
+                      <th className="num">B</th>
+                      <th className="num">4s</th>
+                      <th className="num">6s</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {state.battingRows
+              .filter((b) => b.playerId === state.strikerId || b.playerId === state.nonStrikerId)
+              .map((b) => (
+                      <tr key={b.playerId}>
+                        <td className="player-col">{playerName(b.playerId)}{b.playerId === state.strikerId ? ' *' : ''}</td>
+                        <td className="num">{b.runs}</td>
+                        <td className="num">{b.balls}</td>
+                        <td className="num">{b.fours}</td>
+                        <td className="num">{b.sixes}</td>
+                        <td>{b.dismissed ? 'out' : 'not out'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
-        <div className="card">
-          <h4>Batting</h4>
-          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-            {state.current.batting_team_id === 'a'
-              ? match?.playing_xi?.a?.map((px) => {
-                  const p = playersMap.get(px.player_id)
-                  if (!p) return null
-                  const b = state.balls.filter((ball) => ball.striker_id === px.player_id || ball.non_striker_id === px.player_id)
-                  const runs = b.reduce((s, ball) => s + ball.runs_batter, 0)
-                  const ballsFaced = b.filter((ball) => ball.is_valid_ball).length
-                  return (
-                    <div key={px.player_id} className="card" style={{ flex: 1, minWidth: '120px', textAlign: 'center' }}>
-                      <strong>{p.name}</strong>
-                      <div className="muted">{runs} ({ballsFaced}b)</div>
-                    </div>
-                  )
-                })
-              : match?.playing_xi?.b?.map((px) => {
-                  const p = playersMap.get(px.player_id)
-                  if (!p) return null
-                  const b = state.balls.filter((ball) => ball.striker_id === px.player_id || ball.non_striker_id === px.player_id)
-                  const runs = b.reduce((s, ball) => s + ball.runs_batter, 0)
-                  const ballsFaced = b.filter((ball) => ball.is_valid_ball).length
-                  return (
-                    <div key={px.player_id} className="card" style={{ flex: 1, minWidth: '120px', textAlign: 'center' }}>
-                      <strong>{p.name}</strong>
-                      <div className="muted">{runs} ({ballsFaced}b)</div>
-                    </div>
-                  )
-                })}
+            <div className="section-label">Bowling</div>
+            {state.bowlingRows.length === 0 ? (
+              <p className="muted" style={{ margin: 0 }}>No bowling stats yet.</p>
+            ) : (
+              <div className="table-wrap">
+                <table className="stats">
+                  <thead>
+                    <tr>
+                      <th>Bowler</th>
+                      <th className="num">O</th>
+                      <th className="num">R</th>
+                      <th className="num">W</th>
+                      <th className="num">Ex</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {state.bowlingRows
+              .filter((bw) => state.balls.length && bw.playerId === state.balls[state.balls.length - 1].bowler_id)
+              .map((bw) => (
+                      <tr key={bw.playerId}>
+                        <td className="player-col">{playerName(bw.playerId)}</td>
+                        <td className="num">{formatBallsAsOvers(bw.validBalls)}</td>
+                        <td className="num">{bw.runs}</td>
+                        <td className="num">{bw.wickets}</td>
+                        <td className="num">{bw.extras || 0}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
+        </>
+      ) : (
+        <div className="card">
+          <p className="muted" style={{ margin: 0, textAlign: 'center' }}>
+            Match has not started yet. Check back after the toss.
+          </p>
         </div>
+      )}
 
-        <div className="card">
-          <h4>Bowling</h4>
-          <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-            {state.current.bowling_team_id === 'a'
-              ? match?.playing_xi?.a?.map((px) => {
-                  const p = playersMap.get(px.player_id)
-                  if (!p) return null
-                  const bowled = state.balls.filter((ball) => ball.bowler_id === px.player_id)
-                  const overs = bowled.filter((ball) => ball.is_valid_ball).length
-                  const runs = bowled.reduce((s, ball) => s + ball.runs_batter + (ball.extra_type !== 'bye' ? ball.runs_extras : 0), 0)
-                  const wkts = bowled.filter((ball) => ball.is_wicket && ['bowled', 'caught', 'lbw', 'stumped', 'hit wicket'].includes(ball.dismissal_mode)).length
-                  return (
-                    <div key={px.player_id} className="card" style={{ flex: 1, minWidth: '120px', textAlign: 'center' }}>
-                      <strong>{p.name}</strong>
-                      <div className="muted">{formatOvers(overs)} ov, {runs} runs, {wkts} wkts</div>
-                    </div>
-                  )
-                })
-              : match?.playing_xi?.b?.map((px) => {
-                  const p = playersMap.get(px.player_id)
-                  if (!p) return null
-                  const bowled = state.balls.filter((ball) => ball.bowler_id === px.player_id)
-                  const overs = bowled.filter((ball) => ball.is_valid_ball).length
-                  const runs = bowled.reduce((s, ball) => s + ball.runs_batter + (ball.extra_type !== 'bye' ? ball.runs_extras : 0), 0)
-                  const wkts = bowled.filter((ball) => ball.is_wicket && ['bowled', 'caught', 'lbw', 'stumped', 'hit wicket'].includes(ball.dismissal_mode)).length
-                  return (
-                    <div key={px.player_id} className="card" style={{ flex: 1, minWidth: '120px', textAlign: 'center' }}>
-                      <strong>{p.name}</strong>
-                      <div className="muted">{formatOvers(overs)} ov, {runs} runs, {wkts} wkts</div>
-                    </div>
-                  )
-                })}
-          </div>
+      <div className="card">
+        <div className="muted" style={{ fontSize: '0.78rem', textAlign: 'center' }}>
+          Auto-updating every 5s · Last updated: {lastUpdated?.toLocaleTimeString() || '—'}
         </div>
+        <div className="action-row" style={{ marginTop: '0.75rem' }}>
+          <button className="btn secondary" onClick={handleShare}>
+            {copied ? 'Link Copied!' : 'Share Link'}
+          </button>
+          <Link to={`/scorecard/${id}`} className="btn secondary">Scorecard</Link>
+        </div>
+      </div>
 
-        <div className="card">
-          <div className="muted" style={{ fontSize: '0.75rem', textAlign: 'center' }}>
-            Auto-updating every 5s · Last updated: {lastUpdated?.toLocaleTimeString() || '—'}
-          </div>
-          <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center', marginTop: '0.5rem' }}>
-            <button className="btn secondary" onClick={() => navigator.clipboard.writeText(window.location.href)}>
-              Share Link
-            </button>
-            <Link to={`/scorecard/${id}`} className="btn secondary">Scorecard</Link>
-          </div>
-        </div>
-      </>)}
+      <div className="card">
+        <div className="section-label first">Commentary (last 2 overs)</div>
+        {(() => {
+          const lastTwoOvers = [...new Set(state.balls.map((b) => b.over_number))].sort((a, b) => b - a).slice(0, 2)
+          const balls = state.balls.filter((b) => lastTwoOvers.includes(b.over_number)).sort((a, b) => b.over_number - a.over_number || b.ball_number - a.ball_number)
+          if (balls.length === 0) return <p className="muted" style={{ margin: 0 }}>No deliveries yet.</p>
+          let prevOver = null
+          return balls.map((b) => {
+            const sep = prevOver !== null && prevOver !== b.over_number
+            prevOver = b.over_number
+            return (
+              <div key={b.id}>
+                {sep && <hr style={{ border: 'none', borderTop: '1px solid var(--line)', margin: '0.4rem 0' }} />}
+                <div className="muted" style={{ fontSize: '0.85rem', padding: '0.15rem 0' }}>
+                  {b.over_number - 1}.{b.ball_number}: {playerName(b.bowler_id)} to {playerName(b.striker_id)} — {b.is_wicket ? 'WICKET' : `${(b.runs_batter || 0) + (b.runs_extras || 0)} runs`}{b.extra_type ? ` (${b.extra_type})` : ''}
+                </div>
+              </div>
+            )
+          })
+        })()}
+      </div>
     </div>
   )
 }

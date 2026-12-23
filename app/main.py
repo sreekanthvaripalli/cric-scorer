@@ -114,7 +114,7 @@ class MatchCreate(BaseModel):
     team_a_name: str = Field(..., min_length=1)
     team_b_name: str = Field(..., min_length=1)
     format: str = Field(default="T20", pattern="^(T20|ODI|Test|Custom)$")
-    overs_per_innings: int = Field(default=20, ge=1, le=500)
+    overs_per_innings: int = Field(default=20, ge=0, le=500)
 
 
 class PlayerCreate(BaseModel):
@@ -146,6 +146,11 @@ class TossCallRequest(BaseModel):
 class TossDecisionRequest(BaseModel):
     team_id: str = Field(..., pattern="^[ab]$")
     decision: str = Field(..., pattern="^(bat|field)$")
+
+
+class SetStrikeRequest(BaseModel):
+    striker_id: int
+    non_striker_id: int
 
 
 class BallRecord(BaseModel):
@@ -200,6 +205,15 @@ def _match_to_dict(db: Session, match: Match) -> dict:
     innings_data = []
     for inn in innings_list:
         balls = db.query(Ball).filter(Ball.innings_id == inn.id).all()
+        # Map ball_id -> batter_out_id so the frontend can lock the non-striker
+        # after a striker dismissal and exclude out batters from strike edits.
+        wickets = (
+            db.query(Wicket)
+            .join(Ball, Wicket.ball_id == Ball.id)
+            .filter(Ball.innings_id == inn.id)
+            .all()
+        )
+        wicket_by_ball = {w.ball_id: w.batter_out_id for w in wickets}
         innings_data.append({
             "innings_number": inn.innings_number,
             "batting_team_id": inn.batting_team_id,
@@ -227,6 +241,7 @@ def _match_to_dict(db: Session, match: Match) -> dict:
                     "extra_type": b.extra_type,
                     "penalty_runs": b.penalty_runs,
                     "is_wicket": b.is_wicket,
+                    "out_batter_id": wicket_by_ball.get(b.id),
                     "dismissal_mode": b.dismissal_mode,
                     "fielder_id": b.fielder_id,
                     "short_runs": b.short_runs,
@@ -536,17 +551,22 @@ def _classify_delivery(ball: BallRecord) -> str:
 
 
 def _validate_striker_at_crease(db: Session, match: Match, innings: Innings, striker_id: int | None) -> None:
-    """5.1 step 3: the striker must be a nominated batter of the batting team's XI
-    (i.e., at the crease). Reject otherwise with a Law citation."""
+    """5.1 step 3: the striker must be a batter of the batting team (at the crease).
+    Reject otherwise with a Law citation.
+
+    Note: we validate against the batting TEAM (any batter on that team) rather
+    than strictly the playing XI, so a striker can be any eligible batter of the
+    team (consistent with the set-strike endpoint).
+    """
     if striker_id is None:
         return
-    in_xi = (
-        db.query(PlayingXI)
-        .filter(PlayingXI.match_id == match.id, PlayingXI.team_id == innings.batting_team_id,
-                PlayingXI.player_id == striker_id)
+    on_batting_team = (
+        db.query(Player)
+        .join(Team, Player.team_id == Team.id)
+        .filter(Player.id == striker_id, Team.match_id == match.id, Team.code == innings.batting_team_id)
         .first()
     )
-    if not in_xi:
+    if not on_batting_team:
         raise HTTPException(
             status_code=400,
             detail=f"Striker {striker_id} is not a nominated batter of the batting team (not at the crease; Law 32/33)",
@@ -568,21 +588,93 @@ def _compute_match_result(db: Session, match: Match, innings_list: list[Innings]
     runs2 = inn2.total_runs or 0
     xi_size = _batting_xi_size(db, match, inn2.batting_team_id)
     wickets_in_hand = max(0, (xi_size - 1) - (inn2.total_wickets or 0))
+    team_a_name = match.team_a_name or "Team A"
+    team_b_name = match.team_b_name or "Team B"
+    name_by_code = {"a": team_a_name, "b": team_b_name}
 
     if runs2 >= runs1:
         if runs2 == runs1:
             return "Tie", 0
         if wickets_in_hand > 0:
             # Chasing team reached the target with wickets in hand -> won by wickets.
-            return f"{inn2.batting_team_id} won by {wickets_in_hand} wickets", wickets_in_hand
+            return f"{name_by_code.get(inn2.batting_team_id, inn2.batting_team_id)} won by {wickets_in_hand} wickets", wickets_in_hand
         # Reached target only just (all out / last wicket) -> won by runs.
-        return f"{inn2.batting_team_id} won by {runs2 - runs1} runs", runs2 - runs1
+        return f"{name_by_code.get(inn2.batting_team_id, inn2.batting_team_id)} won by {runs2 - runs1} runs", runs2 - runs1
 
     # Chasing team fell short -> won by runs (whether all out or overs exhausted).
-    return f"{inn1.batting_team_id} won by {runs1 - runs2} runs", runs1 - runs2
+    return f"{name_by_code.get(inn1.batting_team_id, inn1.batting_team_id)} won by {runs1 - runs2} runs", runs1 - runs2
 
 
-def _maybe_complete_innings(db: Session, match: Match, innings: Innings) -> bool:
+def _auto_award_mvp(db: Session, match: Match) -> None:
+    """Auto-award MVP on match completion: runs*1 + wickets*20 + fours*1 + sixes*2 across both innings."""
+    innings_list = (
+        db.query(Innings)
+        .filter(Innings.match_id == match.id)
+        .order_by(Innings.innings_number)
+        .all()
+    )
+    points: dict[int, int] = {}
+    detail: dict[int, str] = {}
+    for inn in innings_list:
+        balls = db_sorted_balls(inn)
+        batter_runs: dict[int, int] = {}
+        batter_fours: dict[int, int] = {}
+        batter_sixes: dict[int, int] = {}
+        bowler_runs: dict[int, int] = {}
+        bowler_wkts: dict[int, int] = {}
+        bowler_extras: dict[int, int] = {}
+        for b in balls:
+            if b.striker_id:
+                batter_runs[b.striker_id] = batter_runs.get(b.striker_id, 0) + b.runs_batter
+                if b.boundary_type == "4":
+                    batter_fours[b.striker_id] = batter_fours.get(b.striker_id, 0) + 1
+                elif b.boundary_type == "6":
+                    batter_sixes[b.striker_id] = batter_sixes.get(b.striker_id, 0) + 1
+            if b.bowler_id:
+                charged = b.runs_batter
+                if b.extra_type != "bye":
+                    charged += b.runs_extras or 0
+                bowler_runs[b.bowler_id] = bowler_runs.get(b.bowler_id, 0) + charged
+                if b.extra_type:
+                    bowler_extras[b.bowler_id] = bowler_extras.get(b.bowler_id, 0) + (b.runs_extras or 0)
+                if b.is_wicket and (b.dismissal_mode or "") in _BOWLER_CREDITED_MODES:
+                    bowler_wkts[b.bowler_id] = bowler_wkts.get(b.bowler_id, 0) + 1
+    all_players = set(list(batter_runs.keys()) + list(bowler_runs.keys()))
+    best_id = None
+    best_pts = -1
+    best_reason = ""
+    for pid in all_players:
+        pts = batter_runs.get(pid, 0) * 1 + bowler_wkts.get(pid, 0) * 20 + batter_fours.get(pid, 0) * 1 + batter_sixes.get(pid, 0) * 2
+        parts = []
+        if batter_runs.get(pid, 0):
+            parts.append(f"{batter_runs[pid]} runs")
+        if bowler_wkts.get(pid, 0):
+            parts.append(f"{bowler_wkts[pid]} wkts")
+        reason = ", ".join(parts) if parts else "performance"
+        if pts > best_pts:
+            best_pts = pts
+            best_id = pid
+            best_reason = reason
+    if best_id is None:
+        return
+    existing = db.query(MVP).filter(MVP.match_id == match.id).first()
+    if existing:
+        existing.player_id = best_id
+        existing.points = best_pts
+        existing.reason_summary = f"Auto: {best_reason}"
+        existing.awarded_by = match.initiator_session_id
+        existing.awarded_at = utcnow()
+    else:
+        db.add(MVP(
+            match_id=match.id,
+            player_id=best_id,
+            points=best_pts,
+            reason_summary=f"Auto: {best_reason}",
+            awarded_by=match.initiator_session_id,
+        ))
+
+
+def _maybe_complete_innings(db: Session, match: Match, innings: Innings, force: bool = False) -> bool:
     """FR-7 step 9 / 5.1: complete an innings when all-out or overs exhausted,
     create innings 2, and (when innings 2 completes) compute the match result and
     set the match to completed. Returns True if the innings was just completed.
@@ -596,10 +688,19 @@ def _maybe_complete_innings(db: Session, match: Match, innings: Innings) -> bool
     batting_code = innings.batting_team_id
     xi_size = _batting_xi_size(db, match, batting_code)
     # Retired hurt does not count toward all-out (batter may return).
-    all_out = _wickets_counts_toward_all_out(innings) >= max(0, xi_size - 1)
+    # A batting XI of <2 is degenerate: do not auto-complete on 0 wickets
+    # (xi_size - 1 would be 0, falsely treating 0 wickets as "all out").
+    wickets_all_out = _wickets_counts_toward_all_out(innings)
+    all_out = xi_size >= 2 and wickets_all_out >= (xi_size - 1)
 
-    overs_exhausted = valid_balls >= overs_limit
-    if not (all_out or overs_exhausted):
+    overs_limit = (match.overs_per_innings or 0) * (match.balls_per_over or 6)
+    overs_exhausted = overs_limit > 0 and valid_balls >= overs_limit
+    target_reached = (
+        innings.innings_number == 2
+        and innings.target_runs is not None
+        and (innings.total_runs or 0) >= innings.target_runs
+    )
+    if not (force or all_out or overs_exhausted or target_reached):
         return False
 
     innings.status = "completed"
@@ -625,6 +726,16 @@ def _maybe_complete_innings(db: Session, match: Match, innings: Innings) -> bool
                 target_runs=(innings.total_runs or 0) + 1,
                 status="in_progress",
             )
+            # Default the new innings' strike to the first two batters of the new
+            # batting team (teams swapped), so the first delivery has valid striker/non-striker.
+            new_bat_xi = (
+                db.query(PlayingXI)
+                .filter(PlayingXI.match_id == match.id, PlayingXI.team_id == inn2.batting_team_id)
+                .order_by(PlayingXI.id)
+                .all()
+            )
+            inn2.current_striker_id = new_bat_xi[0].player_id if len(new_bat_xi) > 0 else None
+            inn2.current_non_striker_id = new_bat_xi[1].player_id if len(new_bat_xi) > 1 else None
             db.add(inn2)
         db.flush()
     else:
@@ -643,6 +754,7 @@ def _maybe_complete_innings(db: Session, match: Match, innings: Innings) -> bool
         match.status = "completed"
         match.updated_at = datetime.now(timezone.utc)
         _log_audit(db, match, match.initiator_session_id, "match_completed", None, result_text or "")
+        _auto_award_mvp(db, match)
         return True
 
     return True
@@ -996,6 +1108,25 @@ async def toss_decision(match_id: str, request: TossDecisionRequest, db: Session
         db_match.bowling_team_id = request.team_id
         db_match.batting_team_id = "b" if request.team_id == "a" else "a"
 
+    # Default the first delivery: striker/non-striker = first 2 batters of the
+    # batting team, and a default bowler from the bowling team. This prevents
+    # recording the first ball with null striker/non-striker/bowler (422).
+    batting_xi = (
+        db.query(PlayingXI)
+        .filter(PlayingXI.match_id == match_id, PlayingXI.team_id == db_match.batting_team_id)
+        .order_by(PlayingXI.id)
+        .all()
+    )
+    bowling_xi = (
+        db.query(PlayingXI)
+        .filter(PlayingXI.match_id == match_id, PlayingXI.team_id == db_match.bowling_team_id)
+        .order_by(PlayingXI.id)
+        .all()
+    )
+    first_striker = batting_xi[0].player_id if len(batting_xi) > 0 else None
+    first_non_striker = batting_xi[1].player_id if len(batting_xi) > 1 else None
+    default_bowler = bowling_xi[0].player_id if len(bowling_xi) > 0 else None
+
     innings = Innings(
         match_id=match_id,
         innings_number=1,
@@ -1003,6 +1134,8 @@ async def toss_decision(match_id: str, request: TossDecisionRequest, db: Session
         bowling_team_id=db_match.bowling_team_id,
         target_runs=None,
         status="in_progress",
+        current_striker_id=first_striker,
+        current_non_striker_id=first_non_striker,
     )
     db.add(innings)
     db.commit()
@@ -1040,6 +1173,60 @@ async def reset_toss(match_id: str, db: Session = Depends(get_db)):
         _broadcast(match_id)
 
     return {"match_id": match_id, "reset": True}
+
+
+@app.post("/matches/{match_id}/strike", status_code=status.HTTP_200_OK)
+async def set_strike(match_id: str, request: SetStrikeRequest, db: Session = Depends(get_db)):
+    """Set the current striker/non-striker for the in-progress innings (manual correction)."""
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    innings = (
+        db.query(Innings)
+        .filter(Innings.match_id == match_id, Innings.status == "in_progress")
+        .order_by(Innings.innings_number.desc())
+        .first()
+    )
+    if not innings:
+        raise HTTPException(status_code=400, detail="No in-progress innings")
+    # Validate both players belong to the batting TEAM (eligible batters).
+    batting_team = innings.batting_team_id
+    for pid in (request.striker_id, request.non_striker_id):
+        ok = (
+            db.query(Player)
+            .filter(Player.id == pid, Player.team_id.in_(
+                db.query(Team.id).filter(Team.match_id == match_id, Team.code == batting_team)
+            ))
+            .first()
+        )
+        if not ok:
+            raise HTTPException(status_code=400, detail=f"Player {pid} is not in the batting team")
+    if request.striker_id == request.non_striker_id:
+        raise HTTPException(status_code=400, detail="Striker and non-striker must be different")
+    innings.current_striker_id = request.striker_id
+    innings.current_non_striker_id = request.non_striker_id
+    db.commit()
+    _broadcast(match_id)
+    return {
+        "match_id": match_id,
+        "innings_number": innings.innings_number,
+        "striker_id": request.striker_id,
+        "non_striker_id": request.non_striker_id,
+    }
+
+@app.post("/matches/{match_id}/innings/end", status_code=status.HTTP_200_OK)
+async def end_innings(match_id: str, db: Session = Depends(get_db), x_scoring_token: str | None = Header(default=None), x_session_id: str | None = Header(default=None)):
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if not db_match:
+        raise HTTPException(status_code=404, detail="Match not found")
+    _require_scoring_rights(db, db_match, x_session_id, x_scoring_token)
+    innings = db.query(Innings).filter(Innings.match_id == match_id, Innings.status == "in_progress").order_by(Innings.innings_number.desc()).first()
+    if not innings:
+        raise HTTPException(status_code=400, detail="No in-progress innings")
+    completed = _maybe_complete_innings(db, db_match, innings, force=True)
+    db.commit()
+    _broadcast(match_id)
+    return {"match_id": match_id, "innings_number": innings.innings_number, "completed": completed, "match_status": db_match.status}
 
 
 @app.post("/matches/{match_id}/balls", status_code=status.HTTP_201_CREATED)
@@ -1163,6 +1350,10 @@ async def record_ball(
     # transaction is discarded (no commit below) and the client gets a 400.
     db.flush()
     _apply_delivery_effects(db, db_match, innings, ball, db_ball, effective_free_hit=is_free_hit_eff)
+
+    # Flush again so the Wicket row (and any new batter) is visible to
+    # _advance_strike's out-batter query below.
+    db.flush()
 
     if ball.is_valid_ball:
         over.balls_valid = (over.balls_valid or 0) + 1
@@ -1636,12 +1827,18 @@ def _build_scorecard(db: Session, match: Match) -> dict:
         bowl_overs: dict[int, int] = {}
         bowl_runs: dict[int, int] = {}
         bowl_wkts: dict[int, int] = {}
+        bowl_balls: dict[int, int] = {}
+        bowl_extras: dict[int, int] = {}
         for b in balls:
             key = b.bowler_id
             if key is None:
                 continue
             if b.is_valid_ball:
                 bowl_overs[key] = bowl_overs.get(key, 0) + 1
+            bowl_balls[key] = bowl_balls.get(key, 0) + 1
+            # extras given by bowler
+            if b.extra_type in ("nb", "wd"):
+                bowl_extras[key] = bowl_extras.get(key, 0) + (b.runs_extras or 0)
             # Bowling-analysis runs charged to the bowler (FR-4.8/FR-4.9):
             # batter runs + extras, BUT byes are NOT debited to the bowler and
             # penalty runs are NOT debited to the bowler (they go to the fielding
@@ -1663,6 +1860,18 @@ def _build_scorecard(db: Session, match: Match) -> dict:
                 extras[b.extra_type] += b.runs_extras or 0
             extras["penalty"] += b.penalty_runs or 0
 
+        # Batting order per player (from Playing XI), fallback to first striker appearance order.
+        px_batting = (
+            db.query(PlayingXI)
+            .filter(PlayingXI.match_id == match.id, PlayingXI.team_id == inn.batting_team_id)
+            .all()
+        )
+        px_order = {px.player_id: px.batting_order for px in px_batting}
+        first_striker_order: dict[int, int] = {}
+        for idx, b in enumerate(balls):
+            if b.striker_id and b.striker_id not in first_striker_order:
+                first_striker_order[b.striker_id] = idx
+
         batting = [
             {
                 "striker_id": sid,
@@ -1672,14 +1881,19 @@ def _build_scorecard(db: Session, match: Match) -> dict:
                 "sixes": batter_sixes.get(sid, 0),
                 "dismissed": batter_out.get(sid, False),
             }
-            for sid, runs in sorted(batter_runs.items())
+            for sid, runs in sorted(
+                batter_runs.items(),
+                key=lambda kv: (px_order.get(kv[0], 9999), first_striker_order.get(kv[0], 9999)),
+            )
         ]
         bowling = [
             {
                 "bowler_id": bid,
                 "overs": bowl_overs.get(bid, 0),
+                "balls": bowl_balls.get(bid, 0),
                 "runs": bowl_runs.get(bid, 0),
                 "wickets": bowl_wkts.get(bid, 0),
+                "extras": bowl_extras.get(bid, 0),
             }
             for bid, _ in sorted(bowl_runs.items())
         ]
@@ -1703,7 +1917,7 @@ def _build_scorecard(db: Session, match: Match) -> dict:
         "format": match.format,
         "innings": innings_data,
         # Result/super-over/fow are finalized in Phase 5; present what is logged.
-        "result": None,
+        "result": match.result,
     }
 
 

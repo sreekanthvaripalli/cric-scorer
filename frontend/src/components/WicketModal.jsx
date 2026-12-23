@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 
-export default function WicketModal({ open, onClose, onSubmit, inningsNumber, overNumber, ballNumber, strikerId, nonStrikerId, bowlingTeamCode, players }) {
+export default function WicketModal({ open, onClose, onSubmit, inningsNumber, overNumber, ballNumber, strikerId, nonStrikerId, bowlingTeamCode, players, bowlerId }) {
   if (!open) return null
 
   const [mode, setMode] = useState('caught')
@@ -97,7 +97,7 @@ export default function WicketModal({ open, onClose, onSubmit, inningsNumber, ov
               ball_number: ballNumber,
               striker_id: strikerId,
               non_striker_id: nonStrikerId,
-              bowler_id: null,
+              bowler_id: bowlerId ?? null,
               runs_batter: 0,
               runs_extras: getRunsExtras(),
               extra_type: null,

@@ -82,7 +82,7 @@ class TestCreateMatch:
             json={
                 "team_a_name": "Tigers",
                 "team_b_name": "Lions",
-                "overs_per_innings": 0,
+                "overs_per_innings": -1,
             },
         )
         assert response.status_code == 422

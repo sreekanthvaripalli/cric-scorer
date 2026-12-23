@@ -38,6 +38,9 @@ export const api = {
 
   resetToss: (matchId) => req(`/matches/${matchId}/toss/reset`, { method: 'POST' }),
 
+  setStrike: (matchId, payload) =>
+    req(`/matches/${matchId}/strike`, { method: 'POST', body: payload }),
+
   tossDecision: (matchId, payload) =>
     req(`/matches/${matchId}/toss/decision`, { method: 'POST', body: payload }),
 
@@ -48,6 +51,7 @@ export const api = {
     req(`/matches/${matchId}/balls/${ballId}/undo`, { method: 'POST', token }),
 
   getScorecard: (matchId) => req(`/matches/${matchId}/scorecard`),
+  endInnings: (matchId, token) => req(`/matches/${matchId}/innings/end`, { method: 'POST', token }),
 
   getChecksum: (matchId) => req(`/matches/${matchId}/checksum`),
 

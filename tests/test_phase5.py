@@ -202,17 +202,22 @@ class TestInningsCompletionAndResult:
             assert r.status_code == 201
         assert r.json()["innings_completed"] is True
 
-        # Inn2: bowl 1 over; batting side scores 20 (>= 13 target) -> win by runs.
+        # Inn2: bowl 1 over; batting side scores until target (13) reached -> win.
         # Need to target innings_id=2 now.
+        last = None
         for bn in range(1, 7):
             r = client.post(f"/matches/{mid}/balls",
                             json={**_ball(over=2, ball_no=bn, striker=12, non_striker=13,
                                           bowler=b1, runs=4),
                                   "innings_id": 2},
                             headers={"X-Scoring-Token": token})
-            assert r.status_code == 201, r.text
-        last = r.json()
-        # Inn2 completed (overs exhausted) -> match completed.
+            if r.status_code != 201:
+                break
+            last = r.json()
+            if last.get("innings_completed"):
+                break
+        assert last is not None
+        # Inn2 completed (target reached) -> match completed.
         assert last["innings_completed"] is True
         assert last["match_status"] == "completed"
         detail = client.get(f"/matches/{mid}").json()
@@ -699,14 +704,18 @@ class TestBowlingAnalysisAndResultTypes:
                             headers={"X-Scoring-Token": token})
             assert r.status_code == 201
         assert r.json()["innings_completed"] is True
+        last = None
         for bn in range(1, 7):
             r = client.post(f"/matches/{mid}/balls",
                             json={**_ball(over=2, ball_no=bn, striker=12, non_striker=13,
                                           bowler=b1, runs=4),
                                   "innings_id": 2},
                             headers={"X-Scoring-Token": token})
-            assert r.status_code == 201, r.text
-        assert r.json()["match_status"] == "completed"
+            if r.status_code != 201:
+                break
+            last = r
+        assert last is not None
+        assert last.json()["match_status"] == "completed"
         # Now set a manual result: conceded.
         r = client.post(f"/matches/{mid}/result",
                         json={"type": "conceded", "note": "team A walked off"},
