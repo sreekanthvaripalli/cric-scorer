@@ -15,17 +15,23 @@ export default function WatchPage() {
 
   useEffect(() => {
     loadMatch()
-    const timer = setInterval(() => loadMatch(), 5000)
     // WebSocket for live updates (falls back to polling if WS unavailable)
     const socket = openMatchSocket(id, (newMatch) => {
       setMatch(newMatch)
       setLastUpdated(new Date())
     })
     return () => {
-      clearInterval(timer)
       socket.close()
     }
   }, [id])
+
+  useEffect(() => {
+    if (!match || match.status === 'completed' || match.status === 'locked') return
+    const timer = setInterval(() => {
+      loadMatch()
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [id, match?.status])
 
   async function loadMatch() {
     try {
@@ -307,7 +313,9 @@ export default function WatchPage() {
 
       <div className="card">
         <div className="muted" style={{ fontSize: '0.78rem', textAlign: 'center' }}>
-          Auto-updating every 5s · Last updated: {lastUpdated?.toLocaleTimeString() || '—'}
+          {match?.status === 'completed' || match?.status === 'locked'
+            ? `Match completed · Last updated: ${lastUpdated?.toLocaleTimeString() || '—'}`
+            : `Auto-updating every 5s · Last updated: ${lastUpdated?.toLocaleTimeString() || '—'}`}
         </div>
         <div className="action-row" style={{ marginTop: '0.75rem' }}>
           <button className="btn secondary" onClick={handleShare}>
