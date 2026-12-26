@@ -183,6 +183,13 @@ def _now_ts() -> float:
     return time.time()
 
 
+def _title_case(s: str | None) -> str | None:
+    """Display helper: render names in Title Case even if stored lowercase."""
+    if not s:
+        return s
+    return " ".join(w.capitalize() for w in str(s).split())
+
+
 def _match_to_dict(db: Session, match: Match) -> dict:
     teams = db.query(Team).filter(Team.match_id == match.id).all()
 
@@ -255,8 +262,8 @@ def _match_to_dict(db: Session, match: Match) -> dict:
 
     return {
         "id": match.id,
-        "team_a_name": match.team_a_name,
-        "team_b_name": match.team_b_name,
+        "team_a_name": _title_case(match.team_a_name),
+        "team_b_name": _title_case(match.team_b_name),
         "venue": match.venue,
         "date": match.date.isoformat() if match.date else None,
         "format": match.format,
@@ -274,16 +281,16 @@ def _match_to_dict(db: Session, match: Match) -> dict:
         "team_b_score": float(match.team_b_score or 0),
         "batting_team_id": match.batting_team_id,
         "bowling_team_id": match.bowling_team_id,
-        "result": match.result,
+        "result": _title_case(match.result),
         "result_margin": match.result_margin,
         "result_note": match.result_note,
         "toss_winner_team_id": match.toss_winner_team_id,
         "toss_decision": match.toss_decision,
-        "teams": [{"id": t.id, "code": t.code, "name": t.name, "short_name": t.short_name} for t in teams],
+        "teams": [{"id": t.id, "code": t.code, "name": _title_case(t.name), "short_name": t.short_name} for t in teams],
         "players": [
             {
                 "id": p.id,
-                "name": p.name,
+                "name": _title_case(p.name),
                 "role": p.role,
                 "jersey_number": p.jersey_number,
                 "team_code": team_code_by_id.get(p.team_id),
@@ -867,12 +874,12 @@ async def list_matches(db: Session = Depends(get_db)):
         "matches": [
             {
                 "id": m.id,
-                "team_a_name": m.team_a_name,
-                "team_b_name": m.team_b_name,
+                "team_a_name": _title_case(m.team_a_name),
+                "team_b_name": _title_case(m.team_b_name),
                 "format": m.format,
                 "overs_per_innings": m.overs_per_innings,
                 "status": m.status,
-                "result": m.result,
+                "result": _title_case(m.result),
                 "created_at": m.created_at.isoformat() if m.created_at else None,
             }
             for m in matches
@@ -945,7 +952,7 @@ async def add_player(match_id: str, player: PlayerCreate, db: Session = Depends(
 
     return PlayerResponse(
         id=db_player.id,
-        name=db_player.name,
+        name=_title_case(db_player.name),
         role=db_player.role,
         jersey_number=db_player.jersey_number,
         team_id=player.team_id,
@@ -1912,12 +1919,12 @@ def _build_scorecard(db: Session, match: Match) -> dict:
 
     return {
         "match_id": match.id,
-        "team_a_name": match.team_a_name,
-        "team_b_name": match.team_b_name,
+        "team_a_name": _title_case(match.team_a_name),
+        "team_b_name": _title_case(match.team_b_name),
         "format": match.format,
         "innings": innings_data,
         # Result/super-over/fow are finalized in Phase 5; present what is logged.
-        "result": match.result,
+        "result": _title_case(match.result),
     }
 
 

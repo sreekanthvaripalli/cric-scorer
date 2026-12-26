@@ -75,31 +75,31 @@ export default function ScorecardPage() {
 
   return (
     <div className="page-wide">
-      <div className="topbar">
-        <h1>📊 Scorecard</h1>
-        <button className="btn secondary" onClick={() => navigate(`/watch/${id}`)}>Watch</button>
+      <div className="topbar" style={{ alignItems: 'center' }}>
+        <h1 style={{ margin: 0 }}>📊 Scorecard</h1>
+        <button className="btn secondary small" onClick={() => navigate(`/watch/${id}`)}>Watch</button>
       </div>
 
       {error && <div className="error-box">{error}</div>}
 
       <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <div className="score-header">
           <div>
             <strong>{match.team_a_name} vs {match.team_b_name}</strong>
             <div className="muted">{match.format} · {match.overs_per_innings} ov · ID: {match.id.slice(0, 8)}</div>
           </div>
-          <div style={{ textAlign: 'right' }}>
-            {match.result && (
-              <div className="banner result" style={{ marginBottom: '0.5rem' }}>
-                Result: {match.result}
-              </div>
-            )}
-            <div className="muted">Status: <strong>{match.status}</strong></div>
-          </div>
+          <span className={`badge ${match.status === 'in_progress' ? 'live' : (match.status === 'completed' || match.status === 'locked') ? 'done' : ''}`}>
+            {match.status.replace('_', ' ')}
+          </span>
         </div>
         {match.toss && match.toss.coin_result && (
-          <div className="muted">
+          <div className="muted" style={{ marginTop: '0.5rem' }}>
             Toss: {match.toss.winner_team_id === 'a' ? match.team_a_name : match.team_b_name} won — chose to {match.toss.toss_decision}
+          </div>
+        )}
+        {match.result && (
+          <div className="banner result" style={{ marginTop: '0.65rem', marginBottom: 0 }}>
+            Result: {match.result}
           </div>
         )}
       </div>
