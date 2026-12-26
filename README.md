@@ -113,13 +113,14 @@ All endpoints below use the direct base URL.
 | `POST` | `/matches/{id}/lock` | Initiator | Lock match result |
 | `POST` | `/matches/{id}/unlock` | Initiator | Unlock (audit logged) |
 | `POST` | `/matches/{id}/result` | Initiator | Set manual result (`draw`/`conceded`/`awarded`/`penalty_runs`) |
+| `POST` | `/matches/{id}/innings/end` | Initiator | Force-complete in-progress innings (creates innings 2 / finalizes match) |
 
 ### MVP & Exports
 
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
-| `POST` | `/matches/{id}/mvp/award` | Scorer/Initiator | Award MVP (`player_id`, `points`, `reason`) |
-| `GET` | `/matches/{id}/mvp` | No | View awarded MVP |
+| `POST` | `/matches/{id}/mvp/award` | Scorer/Initiator | Award MVP (`player_id`, `points`, `reason`) — overrides auto-award |
+| `GET` | `/matches/{id}/mvp` | No | View awarded MVP (auto-awarded on completion) |
 | `GET` | `/matches/{id}/export/json` | No | Export match as JSON |
 | `GET` | `/matches/{id}/export/csv` | No | Export scorecard as CSV |
 | `GET` | `/matches/{id}/export/pdf` | No | Export printable PDF (pure Python) |
@@ -186,6 +187,7 @@ cric-scorer/
 ├── PAGE_FLOW.md            # 6-page wireframes
 ├── IMPLEMENTATION_TASKS.md # Task checklist (Phases 1–6 complete)
 ├── requirements.txt        # Trimmed deps
+├── clear_db.py             # Drop/recreate tables to purge DB (python3 clear_db.py)
 ├── .env.example
 ├── .gitignore
 ├── render.yaml             # Render deployment config
@@ -240,6 +242,14 @@ curl http://127.0.0.1:8000/matches/abc123/scorecard
 # Export PDF
 curl http://127.0.0.1:8000/matches/abc123/export/pdf -o scorecard.pdf
 ```
+
+## Key Behaviors
+
+- **Format defaults:** T20 = 20 overs a side, ODI = 50 overs a side, Custom = 6 overs (user-defined, editable), Test = unlimited (no overs limit; runs until all out). T20/ODI overs can be reduced for rain/light.
+- **Auto MVP:** On match completion, MVP is auto-awarded (runs×1 + wickets×20 + fours×1 + sixes×2 across both innings); manual award overrides.
+- **Auto match completion:** When innings 2 reaches/exceeds the target, the match completes immediately (no need to finish overs). All-out and overs-exhausted also complete innings; innings 1 creates innings 2.
+- **End innings:** Use the "End Innings" button (or `POST /matches/{id}/innings/end`) to force-complete the current innings.
+- **Clear DB:** `python3 clear_db.py` drops/recreates all tables (purges all matches).
 
 ## Testing
 

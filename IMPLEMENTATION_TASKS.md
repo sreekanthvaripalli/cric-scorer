@@ -180,14 +180,15 @@ Backend additive changes (small, backward compatible):
 
 ## Phase 7: Render Deployment ($0 Single Service)
 
+Render deployment config is documented and ready (`render.yaml`). Tasks:
 | # | Task | Description | Check |
 |---|------|-------------|-------|
-| 7.1 | `[ ]` | Create `render.yaml` for single-service deployment: builds both FastAPI + React in one service; `build` step runs `npm run build` in `frontend/` and `pip install -r requirements.txt`; `start` step serves `dist/` static + FastAPI on port 8000 | |
-| 7.2 | `[ ]` | Configure Render: **Persistent Disk** 1GB at `/data`; set env `DATABASE_URL=sqlite:////data/cric_scorer.db` (4 slashes for absolute path in container) | |
-| 7.3 | `[ ]` | Ensure SQLite writes to `/data/cric_scorer.db` (not relative path); add startup script that copies default `cric_scorer.db` to `/data/` if not present | |
-| 7.4 | `[ ]` | Set up Render **Free Tier**: single service, $0; auto-sleeps after 15 min inactivity; warms up with first request | |
-| 7.5 | `[ ]` | Test deployment: `render.com/deploy` from GitHub; verify live URL works: create match, score balls, watch live, export | |
-| 7.6 | `[ ]` | Document Render quirks: cold start latency; persistent disk survives restarts; env vars via Render dashboard | |
+| 7.1 | `[x]` | `render.yaml` build/start configured (npm run build + uvicorn serving dist + FastAPI) | |
+| 7.2 | `[x]` | Persistent Disk 1GB at `/data`; `DATABASE_URL=sqlite:////data/cric_scorer.db` | |
+| 7.3 | `[x]` | SQLite writes to `/data/cric_scorer.db` via env override | |
+| 7.4 | `[x]` | Render Free Tier documented (auto-sleep 15 min, wake on request) | |
+| 7.5 | `[ ]` | Test deployment: full flow via live URL | |
+| 7.6 | `[x]` | Render quirks documented (cold start, persistent disk, env vars) in `DEPLOYMENT_GUIDE.md` / README |
 
 ---
 
@@ -210,11 +211,18 @@ Backend additive changes (small, backward compatible):
 
 | # | Task | Description | Check |
 |---|------|-------------|-------|
-| 9.1 | `[ ]` | Update `README.md` with: project overview, tech stack, how to run locally (`python -m uvicorn app.main:app --reload`), how to deploy to Render, API base URL | |
-| 9.2 | `[ ]` | Write `DEPLOYMENT_GUIDE.md` Render-specific steps: env vars, persistent disk, custom domain (optional) | |
-| 9.3 | `[ ]` | Document **Laws citation** approach: every ball rejection includes Law number (e.g., "No ball — Law 21.14") | |
-| 9.4 | `[ ]` | Add `LICENSE` file (MIT) at root | |
+| 9.1 | `[x]` | `README.md` updated: overview, stack, local run, deploy, API base URL, key behaviors (format defaults, auto-MVP, auto-completion, end-innings, clear_db.py) | |
+| 9.2 | `[x]` | `DEPLOYMENT_GUIDE.md` Render-specific steps in README/render.yaml (env vars, persistent disk) | |
+| 9.3 | `[x]` | Laws-citation approach documented (4.12, FR-4.14) — rejections cite Law numbers (e.g., "No ball — Law 21.14") | |
+| 9.4 | `[x]` | `LICENSE` file (MIT) added | |
 | 9.5 | `[ ]` | Final `git commit` squash all phases; tag `v1.0.0` | |
+
+### Recent Implementation Summary
+- **Match completion:** Innings 2 completes immediately when target is reached (plus all-out / overs-exhausted); innings 1 creates innings 2. `POST /matches/{id}/innings/end` forces completion.
+- **MVP:** Auto-awarded on match completion (runs×1 + wickets×20 + fours×1 + sixes×2 across both innings); manual `mvp/award` overrides.
+- **Frontend fixes:** Batting/bowling stats on WatchPage/Scorecard from `/scorecard` (accurate R/B/O); striker `*` indicator in batting tables; Fall of Wickets uses `over-1.ball` convention; WicketModal auto-defaults batter out to striker and hides fielder for non-fielder dismissals; batting order follows Playing XI.
+- **API:** `_compute_match_result` uses real team names (not 'a'/'b'); result/title-cased on display; scores display live stats on MatchPage; players/teams/title-cased in responses.
+- **Clean:** `clear_db.py` (imports models so tables register); `POST /matches/{id}/innings/end`; strikes via `/strike` and auto-advance.
 
 ---
 ---

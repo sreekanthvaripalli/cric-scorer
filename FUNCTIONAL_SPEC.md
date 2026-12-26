@@ -1,7 +1,7 @@
 # Cric-Scorer — Functional Specification
 
-**Version:** 1.1  
-**Status:** Draft — for implementation  
+**Version:** 1.2  
+**Status:** Implemented (Phases 2–6 complete)  
 **Source of truth:** `PAGE_FLOW.md` (page flow & sample screens), `FUNCTIONAL_SPEC.md` (this file), `rulebook/` (Laws of Cricket + ICC playing conditions)  
 **License:** MIT — free forever, zero-dollar investment
 
@@ -40,7 +40,7 @@ The following presumptions are binding for v1 implementation. Any deviation must
 | P5 | **Watchers are read-only.** Anyone with a match ID can view live score via `GET /watch/{id}` or `GET /matches/{id}/public`, but cannot score. | Enables public live watching without authentication. |
 | P6 | **Player selection and captain designation must be completed before toss.** Each team must have at least one captain designated. Toss cannot proceed until both teams have captains. | Ensures both sides have identified leaders for the toss ceremony. |
 | P7 | **Online toss is mandatory before the first ball.** `POST /balls` rejects if toss not completed. Toss uses crypto-safe random flip. Both captains call heads/tails before the flip. Winner decides bat or field. | Mirrors real cricket toss procedure; determines bat/field. |
-| P8 | **MVP is awarded manually after match completion.** System auto-computes candidate rankings from delivery log; initiator/scorer selects final MVP. | Avoids opaque algorithmic decisions; keeps human judgment. |
+| P8 | **MVP is auto-computed and auto-awarded at match completion.** System computes points across both innings (runs*1 + wickets*20 + fours*1 + sixes*2) and awards the top performer automatically; initiator/scorer may still override via `POST /matches/{id}/mvp/award`. | Matches end with an MVP without manual steps; overrides remain available. |
 | P9 | **SQLite is the default database.** Single `cric_scorer.db` file beside the app; no database server required for local use. | Zero-config, runs anywhere. |
 | P10 | **`DATABASE_URL` env var switches between in-memory SQLite (`sqlite:///:memory:`) for testing and file-based SQLite (`sqlite:///./cric_scorer.db`) for deployment.** No external database server ever required. | One-line config change; no code change. |
 | P11 | **Ball-by-ball delivery log is the source of truth.** Match totals (runs, wickets, overs) are recomputed from delivery records on every read; stored aggregates are validated against recomputation. | Prevents drift and data corruption. |
@@ -158,7 +158,7 @@ When any anonymous user wants to score for a match, they must send a scoring-rig
 | FR-4.1 | Ball model stores all delivery attributes (batter runs, extras, wicket, dismissal, fielder, boundary, free_hit, valid_ball, etc.) | — |
 | FR-4.2 | Over counts only valid balls toward 6; No ball & Wide do not count | Law 17.3 |
 | FR-4.3 | No consecutive overs by same bowler | Law 17.6 |
-| FR-4.4 | Max overs per bowler per format (T20: 4, ODI: 10, Test: unlimited) | Format conditions |
+| FR-4.4 | Max overs per bowler per format: T20 = 20 overs a side (4 each), ODI = 50 overs a side (10 each), Test = unlimited, Custom = initiator-defined. Format defaults: T20→20, ODI→50, Custom→6 (user-defined), Test→unlimited (no overs limit). | |
 | FR-4.5 | No ball: +1 penalty (No ball extra, debited to bowler), not in over, sets free_hit_next, overrides Wide | Laws 21.14–21.17 |
 | FR-4.6 | Wide: +1 penalty (Wide extra, debited to bowler), not in over; limited dismissals (35/37/38/39) | Laws 22.6–22.9 |
 | FR-4.7 | No ball overrides Wide | Law 21.12 |
@@ -203,9 +203,9 @@ When any anonymous user wants to score for a match, they must send a scoring-rig
 | ID | Requirement |
 |----|-------------|
 | FR-7.1 | MVP model: id, match_id, player_id, points, reason_summary, awarded_by, awarded_at |
-| FR-7.2 | Points algorithm: **per-match** runs scored, wickets taken, catches, run-outs, strike-rate, economy rate, bonus for winning match / player of match qualities |
+| FR-7.2 | Points algorithm: **per-match** runs scored, wickets taken, catches, run-outs, strike-rate, economy rate, bonus for winning match / player of match qualities. Auto-award on completion: runs*1 + wickets*20 + fours*1 + sixes*2 across both innings; top performer wins; initiator/scorer may override. |
 | FR-7.3 | `GET /matches/{id}/mvp/candidates` — ranked list auto-computed from delivery log |
-| FR-7.4 | `POST /matches/{id}/mvp/award` — initiator/scorer awards MVP; match must be completed/locked |
+| FR-7.4 | `POST /matches/{id}/mvp/award` — awards MVP (manual override); match must be completed/locked. MVP is auto-awarded at match completion (innings 2 finishes) unless already set; manual award overwrites. |
 | FR-7.5 | `GET /matches/{id}/mvp` — public, returns awarded MVP |
 
 ### 4.8 Persistence & Export
@@ -385,7 +385,8 @@ ScoreSnapshot    id, match_id, generated_at, payload_json, checksum
 | — | POST | `/matches/{id}/confirm` | Yes (initiator) | Confirm correctness of scores |
 | — | POST | `/matches/{id}/lock` | Yes (initiator) | Lock match result |
 | — | POST | `/matches/{id}/unlock` | Yes (initiator) | Unlock match (with audit log) |
-| — | POST | `/matches/{id}/mvp/award` | Yes (scorer/initiator) | Award MVP (match must be completed/locked) |
+| — | POST | `/matches/{id}/innings/end` | Yes (initiator) | Force-complete in-progress innings (declaration / after all-out) → creates innings 2 or finalizes match |
+| — | POST | `/matches/{id}/mvp/award` | Yes (scorer/initiator) | Award MVP (overrides auto-award); match must be completed/locked |
 | — | GET | `/matches/{id}/mvp` | No | View awarded MVP |
 | — | GET | `/matches/{id}/export/json` | Yes | Export match as JSON |
 | — | GET | `/matches/{id}/export/csv` | Yes | Export match as CSV |
@@ -401,6 +402,7 @@ ScoreSnapshot    id, match_id, generated_at, payload_json, checksum
 
 - `PAGE_FLOW.md` — Page flow & sample screens (6 screens: Home → MatchSetup → Toss → Match → Scorecard → Watch)
 - `rulebook/` — Source PDFs: MCC Laws of Cricket (2017 Code, 4th Ed. 2026) + ICC T20/ODI/Test playing conditions
+- `clear_db.py` — Drops/recreates all tables to purge the database (`python3 clear_db.py`)
 
 ---
 
@@ -445,6 +447,9 @@ The following requirements from Section 4 are partially implemented or pending c
 | FR-9.6 | Request/approve scoring rights UI | Added to React frontend (initiator sees pending requests; non-initiator can request) | **Implemented** |
 | FR-10.2 | Admin unlock endpoint (with audit) | Added `POST /matches/{id}/unlock` (initiator-only, audit logged) | **Implemented** |
 | FR-5.1 | WebSocket broadcast on match status changes | Broadcasts added on ball record, undo, toss, confirm, lock, unlock, mvp/award, result, match completed | **Implemented** |
+| FR-7.4 | MVP auto-award at match completion | `_auto_award_mvp()` computes points (runs*1+wickets*20+fours*1+sixes*2) across both innings on innings-2 completion; manual award overrides | **Implemented** |
+| FR-6.5 | Auto-match-completion on target reached (innings 2) | `target_reached` condition in `_maybe_complete_innings` completes the match when chasing team ≥ target; no longer waits for overs/all-out | **Implemented** |
+| FR-7.4 | Innings end / declaration endpoint | Added `POST /matches/{id}/innings/end` to force-complete the in-progress innings (creates innings 2 or finalizes match) | **Implemented** |
 
 ### Data Model Notes (Section 6)
 
