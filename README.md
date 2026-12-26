@@ -250,6 +250,7 @@ curl http://127.0.0.1:8000/matches/abc123/export/pdf -o scorecard.pdf
 - **Auto match completion:** When innings 2 reaches/exceeds the target, the match completes immediately (no need to finish overs). All-out and overs-exhausted also complete innings; innings 1 creates innings 2.
 - **End innings:** Use the "End Innings" button (or `POST /matches/{id}/innings/end`) to force-complete the current innings.
 - **Clear DB:** `python3 clear_db.py` drops/recreates all tables (purges all matches).
+- **Auto-close:** Matches left `in_progress` for >24h are auto-closed as 'No Result' (audit logged).
 
 ## Testing
 

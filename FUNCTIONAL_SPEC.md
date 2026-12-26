@@ -445,7 +445,7 @@ The following requirements from Section 4 are partially implemented or pending c
 | FR-8.6 | Auto-backup before major mutations | `_backup_db()` called before `record_ball`, `confirm_scores`, and `lock_match_endpoint` | **Implemented** |
 | FR-9.3 | Match ID display + shareable link | Added to React frontend HomePage with copy-to-clipboard button | **Implemented** |
 | FR-9.6 | Request/approve scoring rights UI | Added to React frontend (initiator sees pending requests; non-initiator can request) | **Implemented** |
-| FR-10.2 | Admin unlock endpoint (with audit) | Added `POST /matches/{id}/unlock` (initiator-only, audit logged) | **Implemented** |
+| FR-10.4 | Auto-close inactive matches | `_auto_close_inactive_matches()` runs on startup (hourly background task) and on `GET /matches`/`GET /matches/{id}`; matches in_progress >24h set to completed with result 'No Result' + audit log | **Implemented** |
 | FR-5.1 | WebSocket broadcast on match status changes | Broadcasts added on ball record, undo, toss, confirm, lock, unlock, mvp/award, result, match completed | **Implemented** |
 | FR-7.4 | MVP auto-award at match completion | `_auto_award_mvp()` computes points (runs*1+wickets*20+fours*1+sixes*2) across both innings on innings-2 completion; manual award overrides | **Implemented** |
 | FR-6.5 | Auto-match-completion on target reached (innings 2) | `target_reached` condition in `_maybe_complete_innings` completes the match when chasing team ≥ target; no longer waits for overs/all-out | **Implemented** |

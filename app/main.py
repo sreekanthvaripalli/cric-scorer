@@ -4,7 +4,7 @@ from pydantic import BaseModel, Field
 from typing import List, Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import uuid
 import time
 import secrets
@@ -188,6 +188,41 @@ def _title_case(s: str | None) -> str | None:
     if not s:
         return s
     return " ".join(w.capitalize() for w in str(s).split())
+
+
+def _auto_close_inactive_matches(db: Session) -> int:
+    """FR-10.4: auto-close matches left in_progress for >24h as 'No Result'."""
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    stale = (
+        db.query(Match)
+        .filter(Match.status == "in_progress", Match.updated_at < cutoff)
+        .all()
+    )
+    for m in stale:
+        m.status = "completed"
+        m.result = "No Result"
+        m.updated_at = datetime.now(timezone.utc)
+        _log_audit(db, m, m.initiator_session_id, "auto_closed", None, "inactive >24h")
+    db.commit()
+    return len(stale)
+
+
+async def _auto_close_loop():
+    while True:
+        try:
+            db = SessionLocal()
+            try:
+                _auto_close_inactive_matches(db)
+            finally:
+                db.close()
+        except Exception:
+            pass
+        await asyncio.sleep(3600)  # every hour
+
+
+@app.on_event("startup")
+async def _start_auto_close_task():
+    asyncio.create_task(_auto_close_loop())
 
 
 def _match_to_dict(db: Session, match: Match) -> dict:
@@ -869,6 +904,7 @@ async def health():
 @app.get("/matches", status_code=status.HTTP_200_OK)
 async def list_matches(db: Session = Depends(get_db)):
     """List all matches (summary) — used by the HomePage match list."""
+    _auto_close_inactive_matches(db)
     matches = db.query(Match).order_by(Match.created_at.desc()).all()
     return {
         "matches": [
@@ -1446,6 +1482,8 @@ async def get_match(match_id: str, db: Session = Depends(get_db)):
     db_match = db.query(Match).filter(Match.id == match_id).first()
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
+    _auto_close_inactive_matches(db)
+    db_match = db.query(Match).filter(Match.id == match_id).first()
     return _match_to_dict(db, db_match)
 
 

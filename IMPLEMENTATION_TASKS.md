@@ -223,6 +223,7 @@ Render deployment config is documented and ready (`render.yaml`). Tasks:
 - **Frontend fixes:** Batting/bowling stats on WatchPage/Scorecard from `/scorecard` (accurate R/B/O); striker `*` indicator in batting tables; Fall of Wickets uses `over-1.ball` convention; WicketModal auto-defaults batter out to striker and hides fielder for non-fielder dismissals; batting order follows Playing XI.
 - **API:** `_compute_match_result` uses real team names (not 'a'/'b'); result/title-cased on display; scores display live stats on MatchPage; players/teams/title-cased in responses.
 - **Clean:** `clear_db.py` (imports models so tables register); `POST /matches/{id}/innings/end`; strikes via `/strike` and auto-advance.
+- **Auto-close:** FR-10.4 implemented — matches in_progress >24h auto-closed as 'No Result' (hourly background task + lazy on list/get).
 
 ---
 ---
