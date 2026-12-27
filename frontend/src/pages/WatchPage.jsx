@@ -111,12 +111,26 @@ export default function WatchPage() {
     }
 
     const battingOrderIds = (match.playing_xi?.[battingCode] || []).map((px) => px.player_id)
+    const strikerId = current.current_striker_id ?? null
+    const nonStrikerId = current.current_non_striker_id ?? null
+    // Always include both current batters (even with 0 balls faced), unless only one is set.
+    const activeIds = []
+    if (strikerId != null) activeIds.push(strikerId)
+    if (nonStrikerId != null && nonStrikerId !== strikerId) activeIds.push(nonStrikerId)
+
     const seenBatters = new Set()
     const battingRows = []
-    for (const pid of [...battingOrderIds, ...battingStats.keys()]) {
+    for (const pid of [...battingOrderIds, ...battingStats.keys(), ...activeIds]) {
       if (seenBatters.has(pid)) continue
       seenBatters.add(pid)
-      const stats = battingStats.get(pid)
+      const stats = battingStats.get(pid) || (activeIds.includes(pid) ? {
+        playerId: pid,
+        runs: 0,
+        balls: 0,
+        fours: 0,
+        sixes: 0,
+        dismissed: false,
+      } : null)
       if (!stats) continue
       battingRows.push({
         ...stats,
@@ -223,120 +237,110 @@ export default function WatchPage() {
       </div>
 
       {state ? (
-        <>
-          <div className="sc-card">
-            <div className="sc-innings-bar">
-              <div className="sc-innings-title">
-                <strong>Innings {state.current.innings_number}</strong> · Batting: {state.battingTeamName}
-              </div>
-              <div className="sc-innings-score">
-                {state.current.total_runs}-{state.current.total_wickets}{' '}
-                <span>({formatOvers(state.current.overs_bowled)} Ov)</span>
-              </div>
+        <div className="sc-card">
+          <div className="sc-innings-bar">
+            <div className="sc-innings-title">
+              <strong>Innings {state.current.innings_number}</strong> · Batting: {state.battingTeamName}
             </div>
-            <div className="sc-live-body">
+            <div className="sc-innings-score">
+              {state.current.total_runs}-{state.current.total_wickets}{' '}
+              <span>({formatOvers(state.current.overs_bowled)} Ov)</span>
+            </div>
+          </div>
+          {(state.current.target_runs || state.current.free_hit_pending) && (
+            <div className="sc-live-strip">
               {state.current.target_runs && (
-                <div className="score-meta" style={{ marginBottom: '0.6rem' }}>
-                  Target: <strong>{state.current.target_runs}</strong>
-                </div>
+                <span className="score-meta">Target: <strong>{state.current.target_runs}</strong></span>
               )}
-              <div className="crease-grid two-col">
-                <div className="crease-player">
-                  <div className="muted">Striker</div>
-                  <div className="name">{playerName(state.strikerId)}</div>
-                </div>
-                <div className="crease-player">
-                  <div className="muted">Non-Striker</div>
-                  <div className="name">{playerName(state.nonStrikerId)}</div>
-                </div>
-              </div>
               {state.current.free_hit_pending && (
-                <div className="banner freehit" style={{ marginTop: '0.75rem', marginBottom: 0 }}>FREE HIT</div>
+                <span className="badge warn">FREE HIT</span>
               )}
             </div>
-          </div>
+          )}
 
-          <div className="sc-card">
-            <table className="sc-table sc-batting-table">
-              <thead>
-                <tr>
-                  <th className="sc-name-col">Batter</th>
-                  <th className="num sc-stat-col">R</th>
-                  <th className="num sc-stat-col">B</th>
-                  <th className="num sc-stat-col">4s</th>
-                  <th className="num sc-stat-col">6s</th>
-                  <th className="num sc-sr-col">SR</th>
-                </tr>
-              </thead>
-              <tbody>
-                {state.battingRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="muted" style={{ padding: '0.75rem' }}>
-                      No batting stats yet.
+          <table className="sc-table sc-batting-table">
+            <thead>
+              <tr>
+                <th className="sc-name-col">Batter</th>
+                <th className="num sc-stat-col">R</th>
+                <th className="num sc-stat-col">B</th>
+                <th className="num sc-stat-col">4s</th>
+                <th className="num sc-stat-col">6s</th>
+                <th className="num sc-sr-col">SR</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(() => {
+                const activeBatters = state.battingRows.filter(
+                  (b) => b.playerId === state.strikerId || b.playerId === state.nonStrikerId
+                )
+                if (activeBatters.length === 0) {
+                  return (
+                    <tr>
+                      <td colSpan={6} className="muted" style={{ padding: '0.75rem' }}>
+                        No batting stats yet.
+                      </td>
+                    </tr>
+                  )
+                }
+                return activeBatters.map((b) => (
+                  <tr key={b.playerId}>
+                    <td className="sc-batter-cell">
+                      <div className="sc-batter-inner">
+                        <span className="sc-player-name">
+                          {playerName(b.playerId)}{b.playerId === state.strikerId ? ' *' : ''}
+                        </span>
+                        <span className="sc-dismissal">{b.dismissed ? 'out' : 'not out'}</span>
+                      </div>
                     </td>
+                    <td className="num sc-bold-stat">{b.runs}</td>
+                    <td className="num">{b.balls}</td>
+                    <td className="num">{b.fours}</td>
+                    <td className="num">{b.sixes}</td>
+                    <td className="num">{b.balls ? ((b.runs / b.balls) * 100).toFixed(2) : '0.00'}</td>
                   </tr>
-                ) : (
-                  state.battingRows
-                    .filter((b) => b.playerId === state.strikerId || b.playerId === state.nonStrikerId)
-                    .map((b) => (
-                      <tr key={b.playerId}>
-                        <td className="sc-batter-cell">
-                          <div className="sc-batter-inner">
-                            <span className="sc-player-name">
-                              {playerName(b.playerId)}{b.playerId === state.strikerId ? ' *' : ''}
-                            </span>
-                            <span className="sc-dismissal">{b.dismissed ? 'out' : 'not out'}</span>
-                          </div>
-                        </td>
-                        <td className="num sc-bold-stat">{b.runs}</td>
-                        <td className="num">{b.balls}</td>
-                        <td className="num">{b.fours}</td>
-                        <td className="num">{b.sixes}</td>
-                        <td className="num">{b.balls ? ((b.runs / b.balls) * 100).toFixed(2) : '0.00'}</td>
-                      </tr>
-                    ))
-                )}
-              </tbody>
-            </table>
+                ))
+              })()}
+            </tbody>
+          </table>
 
-            <table className="sc-table sc-bowling-table sc-watch-bowling-table">
-              <thead>
+          <table className="sc-table sc-bowling-table sc-watch-bowling-table">
+            <thead>
+              <tr>
+                <th className="sc-name-col">Bowler</th>
+                <th className="num sc-bowl-stat">O</th>
+                <th className="num sc-bowl-stat">R</th>
+                <th className="num sc-bowl-stat">W</th>
+                <th className="num sc-bowl-stat">Ex</th>
+                <th className="num sc-eco-col">ECO</th>
+              </tr>
+            </thead>
+            <tbody>
+              {state.bowlingRows.length === 0 ? (
                 <tr>
-                  <th className="sc-name-col">Bowler</th>
-                  <th className="num sc-bowl-stat">O</th>
-                  <th className="num sc-bowl-stat">R</th>
-                  <th className="num sc-bowl-stat">W</th>
-                  <th className="num sc-bowl-stat">Ex</th>
-                  <th className="num sc-eco-col">ECO</th>
+                  <td colSpan={6} className="muted" style={{ padding: '0.75rem' }}>
+                    No bowling stats yet.
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {state.bowlingRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="muted" style={{ padding: '0.75rem' }}>
-                      No bowling stats yet.
-                    </td>
-                  </tr>
-                ) : (
-                  state.bowlingRows
-                    .filter((bw) => state.balls.length && bw.playerId === state.balls[state.balls.length - 1].bowler_id)
-                    .map((bw) => (
-                      <tr key={bw.playerId}>
-                        <td className="sc-bowler-cell">
-                          <span className="sc-player-name">{playerName(bw.playerId)}</span>
-                        </td>
-                        <td className="num">{formatBallsAsOvers(bw.validBalls)}</td>
-                        <td className="num">{bw.runs}</td>
-                        <td className="num sc-bold-stat">{bw.wickets}</td>
-                        <td className="num">{bw.extras || 0}</td>
-                        <td className="num">{bw.validBalls ? (bw.runs / (bw.validBalls / 6)).toFixed(2) : '0.00'}</td>
-                      </tr>
-                    ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </>
+              ) : (
+                state.bowlingRows
+                  .filter((bw) => state.balls.length && bw.playerId === state.balls[state.balls.length - 1].bowler_id)
+                  .map((bw) => (
+                    <tr key={bw.playerId}>
+                      <td className="sc-bowler-cell">
+                        <span className="sc-player-name">{playerName(bw.playerId)}</span>
+                      </td>
+                      <td className="num">{formatBallsAsOvers(bw.validBalls)}</td>
+                      <td className="num">{bw.runs}</td>
+                      <td className="num sc-bold-stat">{bw.wickets}</td>
+                      <td className="num">{bw.extras || 0}</td>
+                      <td className="num">{bw.validBalls ? (bw.runs / (bw.validBalls / 6)).toFixed(2) : '0.00'}</td>
+                    </tr>
+                  ))
+              )}
+            </tbody>
+          </table>
+        </div>
       ) : (
         <div className="card">
           <p className="muted" style={{ margin: 0, textAlign: 'center' }}>

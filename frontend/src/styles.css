@@ -1143,8 +1143,14 @@ table.stats tbody tr:last-child td {
   white-space: nowrap;
 }
 
-.sc-live-body {
-  padding: 0.85rem 1rem;
+.sc-live-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 1rem;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--line);
 }
 
 .sc-watch-bowling-table .sc-bowl-stat {
@@ -1152,8 +1158,8 @@ table.stats tbody tr:last-child td {
 }
 
 @media (max-width: 640px) {
-  .sc-live-body {
-    padding: 0.7rem 0.75rem;
+  .sc-live-strip {
+    padding: 0.4rem 0.7rem;
   }
 
   .sc-match-body {
@@ -1216,11 +1222,11 @@ table.stats tbody tr:last-child td {
 
   .sc-batting-table .sc-stat-col:nth-child(4),
   .sc-batting-table .sc-stat-col:nth-child(5) {
-    width: 28px;
+    width: 26px;
   }
 
   .sc-batting-table .sc-sr-col {
-    width: 62px;
+    width: 68px;
   }
 
   .sc-bowling-table .sc-bowl-stat {
