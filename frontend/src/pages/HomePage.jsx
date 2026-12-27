@@ -133,7 +133,8 @@ export default function HomePage() {
                     <strong>{m.team_a_name} vs {m.team_b_name}</strong>
                     <div className="meta">
                       <span className="badge">{m.format}</span>
-                      {' '}{m.overs_per_innings} ov
+                      {' '}{m.overs_per_innings} ov{' '}
+                      <span className="badge" style={{ fontSize: '0.75rem' }}>ID: {m.short_id || m.id.slice(0, 8)}</span>
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
@@ -162,6 +163,11 @@ export default function HomePage() {
         <p className="muted">Upload a previously exported match JSON to load it.</p>
         <input type="file" accept=".json" onChange={handleImport} style={{ display: 'none' }} ref={el => (importInput = el)} />
         <button className="btn secondary small" onClick={() => importInput?.click()}>Choose JSON File</button>
+      </div>
+      <div style={{ textAlign: 'center', marginTop: '2rem', paddingTop: '1rem', borderTop: '1px solid var(--line)', color: 'var(--muted)', fontSize: '0.85rem' }}>
+        <a href="https://github.com/sreekanthvaripalli/cric-scorer" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--muted)', textDecoration: 'none' }}>
+          ⭐ Star on GitHub
+        </a>
       </div>
     </div>
   )
