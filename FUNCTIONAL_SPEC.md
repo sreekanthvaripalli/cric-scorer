@@ -371,7 +371,7 @@ ScoreSnapshot    id, match_id, generated_at, payload_json, checksum
 | 7 | POST | `/matches/{id}/toss/decision` | Yes (toss winner) | Toss winner confirms bat or field; match status → `in_progress` |
 | 8 | POST | `/matches/{id}/balls` | Yes (scoring rights) | Record delivery (only after toss decision confirmed) |
 | — | GET | `/matches/{id}/public` | No | Public match summary |
-| — | GET | `/matches/{id}` | Yes | Match detail |
+| — | GET | `/matches/{id}` | Yes | Match detail (`id` can be full UUID or short 8-char match ID) |
 | — | GET | `/matches/{id}/toss` | No | Toss result (both calls, coin result, winner, decision) |
 | — | POST | `/matches/{id}/request-scoring` | Yes | Request scoring rights |
 | — | GET | `/matches/{id}/scoring-requests` | Yes (initiator) | List requests |

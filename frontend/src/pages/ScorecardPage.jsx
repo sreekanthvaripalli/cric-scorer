@@ -77,7 +77,7 @@ export default function ScorecardPage() {
     <div className="page-wide">
       <div className="topbar" style={{ alignItems: 'center' }}>
         <h1 style={{ margin: 0 }}>📊 Scorecard</h1>
-        <button className="btn secondary small" onClick={() => navigate(`/watch/${id}`)}>Watch</button>
+        <button className="btn secondary small" onClick={() => navigate(`/watch/${match?.id || id}`)}>Watch</button>
       </div>
 
       {error && <div className="error-box">{error}</div>}
@@ -214,7 +214,7 @@ export default function ScorecardPage() {
   )
 
   function exportCSV() {
-    fetch(`/api/matches/${id}/export/csv`)
+    fetch(`/api/matches/${match?.id || id}/export/csv`)
       .then((res) => res.blob())
       .then((blob) => {
         const url = URL.createObjectURL(blob)

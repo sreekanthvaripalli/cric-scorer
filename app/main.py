@@ -297,6 +297,7 @@ def _match_to_dict(db: Session, match: Match) -> dict:
 
     return {
         "id": match.id,
+        "short_id": match.id[:8],
         "team_a_name": _title_case(match.team_a_name),
         "team_b_name": _title_case(match.team_b_name),
         "venue": match.venue,
@@ -968,7 +969,7 @@ async def create_match(match: MatchCreate, db: Session = Depends(get_db)):
 
 @app.post("/matches/{match_id}/players", response_model=PlayerResponse)
 async def add_player(match_id: str, player: PlayerCreate, db: Session = Depends(get_db)):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
@@ -997,7 +998,7 @@ async def add_player(match_id: str, player: PlayerCreate, db: Session = Depends(
 
 @app.post("/matches/{match_id}/playing-xi", status_code=status.HTTP_200_OK)
 async def select_playing_xi(match_id: str, request: PlayingXIRequest, db: Session = Depends(get_db)):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
@@ -1054,7 +1055,7 @@ async def select_playing_xi(match_id: str, request: PlayingXIRequest, db: Sessio
 
 @app.post("/matches/{match_id}/toss/call", status_code=status.HTTP_200_OK)
 async def toss_call(match_id: str, request: TossCallRequest, db: Session = Depends(get_db)):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
@@ -1097,7 +1098,7 @@ class TossFlipRequest(BaseModel):
 
 @app.post("/matches/{match_id}/toss/flip", status_code=status.HTTP_200_OK)
 async def toss_flip(match_id: str, request: Optional[TossFlipRequest] = None, db: Session = Depends(get_db)):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
@@ -1127,7 +1128,7 @@ async def toss_flip(match_id: str, request: Optional[TossFlipRequest] = None, db
 
 @app.post("/matches/{match_id}/toss/decision", status_code=status.HTTP_200_OK)
 async def toss_decision(match_id: str, request: TossDecisionRequest, db: Session = Depends(get_db)):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
@@ -1197,7 +1198,7 @@ async def toss_decision(match_id: str, request: TossDecisionRequest, db: Session
 @app.post("/matches/{match_id}/toss/reset", status_code=status.HTTP_200_OK)
 async def reset_toss(match_id: str, db: Session = Depends(get_db)):
     """Reset the toss so captains can call heads/tails again (only before a decision starts innings)."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
@@ -1221,7 +1222,7 @@ async def reset_toss(match_id: str, db: Session = Depends(get_db)):
 @app.post("/matches/{match_id}/strike", status_code=status.HTTP_200_OK)
 async def set_strike(match_id: str, request: SetStrikeRequest, db: Session = Depends(get_db)):
     """Set the current striker/non-striker for the in-progress innings (manual correction)."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     innings = (
@@ -1259,7 +1260,7 @@ async def set_strike(match_id: str, request: SetStrikeRequest, db: Session = Dep
 
 @app.post("/matches/{match_id}/innings/end", status_code=status.HTTP_200_OK)
 async def end_innings(match_id: str, db: Session = Depends(get_db), x_scoring_token: str | None = Header(default=None), x_session_id: str | None = Header(default=None)):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _require_scoring_rights(db, db_match, x_session_id, x_scoring_token)
@@ -1280,7 +1281,7 @@ async def record_ball(
     x_scoring_token: str | None = Header(default=None),
     x_session_id: str | None = Header(default=None),
 ):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
@@ -1477,19 +1478,30 @@ async def record_ball(
     }
 
 
+def resolve_match(db: Session, match_id: str) -> Match | None:
+    """Resolve a match by full UUID or short ID (first 8 chars of the UUID)."""
+    if not match_id:
+        return None
+    db_match = db.query(Match).filter(Match.id == match_id).first()
+    if db_match:
+        return db_match
+    # Prefix match for short IDs (e.g. "38ee0927" matches the full UUID).
+    return db.query(Match).filter(Match.id.like(match_id + "%")).first()
+
+
 @app.get("/matches/{match_id}", status_code=status.HTTP_200_OK)
 async def get_match(match_id: str, db: Session = Depends(get_db)):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _auto_close_inactive_matches(db)
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     return _match_to_dict(db, db_match)
 
 
 @app.get("/matches/{match_id}/public", status_code=status.HTTP_200_OK)
 async def get_match_public(match_id: str, db: Session = Depends(get_db)):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     toss = db.query(Toss).filter(Toss.match_id == match_id).first()
@@ -1520,7 +1532,7 @@ async def undo_ball(
     x_scoring_token: str | None = Header(default=None),
     x_session_id: str | None = Header(default=None),
 ):
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
@@ -1600,7 +1612,7 @@ def _initiator_or_403(db: Session, match: Match, token: str | None) -> None:
 @app.get("/matches/{match_id}/toss", status_code=status.HTTP_200_OK)
 async def get_toss(match_id: str, db: Session = Depends(get_db)):
     """FR-3.4: public toss result (both calls, coin result, winner, decision)."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     toss = db.query(Toss).filter(Toss.match_id == match_id).first()
@@ -1619,7 +1631,7 @@ async def get_toss(match_id: str, db: Session = Depends(get_db)):
 @app.post("/matches/{match_id}/request-scoring", status_code=status.HTTP_201_CREATED)
 async def request_scoring(match_id: str, request: ScoringRequestCreate, db: Session = Depends(get_db)):
     """FR-2.6: an anonymous session requests scoring rights."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
 
@@ -1657,7 +1669,7 @@ async def list_scoring_requests(
     x_scoring_token: str | None = Header(default=None),
 ):
     """FR-2.7: initiator lists pending scoring requests."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _initiator_or_403(db, db_match, x_scoring_token)
@@ -1691,7 +1703,7 @@ async def approve_scoring_request(
     x_scoring_token: str | None = Header(default=None),
 ):
     """FR-2.8: initiator approves; grants scoring_rights + role=scorer to the requestor."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _initiator_or_403(db, db_match, x_scoring_token)
@@ -1740,7 +1752,7 @@ async def reject_scoring_request(
     x_scoring_token: str | None = Header(default=None),
 ):
     """FR-2.9: initiator rejects a pending scoring request."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _initiator_or_403(db, db_match, x_scoring_token)
@@ -1772,7 +1784,7 @@ async def revoke_scoring_rights(
     x_scoring_token: str | None = Header(default=None),
 ):
     """FR-2.10: initiator revokes a scorer's rights (not if match locked)."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _initiator_or_403(db, db_match, x_scoring_token)
@@ -1797,7 +1809,7 @@ async def transfer_ownership(
     x_scoring_token: str | None = Header(default=None),
 ):
     """FR-2.11: initiator transfers ownership (initiator role) to another session."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _initiator_or_403(db, db_match, x_scoring_token)
@@ -1969,7 +1981,7 @@ def _build_scorecard(db: Session, match: Match) -> dict:
 @app.get("/matches/{match_id}/scorecard", status_code=status.HTTP_200_OK)
 async def get_scorecard(match_id: str, db: Session = Depends(get_db)):
     """Full scorecard built from logged deliveries (result finalized in Phase 5)."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     return _build_scorecard(db, db_match)
@@ -1978,7 +1990,7 @@ async def get_scorecard(match_id: str, db: Session = Depends(get_db)):
 @app.get("/matches/{match_id}/checksum", status_code=status.HTTP_200_OK)
 async def get_checksum(match_id: str, db: Session = Depends(get_db)):
     """FR-4.16: recompute the integrity hash from the current delivery log."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     innings = db.query(Innings).filter(Innings.match_id == match_id).all()
@@ -1994,7 +2006,7 @@ async def get_checksum(match_id: str, db: Session = Depends(get_db)):
 @app.get("/matches/{match_id}/export/json", status_code=status.HTTP_200_OK)
 async def export_json(match_id: str, db: Session = Depends(get_db)):
     """FR-8.2: export the full match as JSON."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     return _match_to_dict(db, db_match)
@@ -2051,7 +2063,7 @@ async def confirm_scores(
     x_scoring_token: str | None = Header(default=None),
 ):
     """FR-6.9: initiator confirms the correctness of the scores (requires completed)."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _initiator_or_403(db, db_match, x_scoring_token)
@@ -2069,7 +2081,7 @@ async def lock_match(
     x_scoring_token: str | None = Header(default=None),
 ):
     """FR-6.9 / FR-10.2: lock the completed result (audit logged)."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _initiator_or_403(db, db_match, x_scoring_token)
@@ -2093,7 +2105,7 @@ async def unlock_match(
     x_scoring_token: str | None = Header(default=None),
 ):
     """FR-10.2: initiator unlocks a locked match (audit logged)."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _initiator_or_403(db, db_match, x_scoring_token)
@@ -2124,7 +2136,7 @@ async def award_mvp(
     x_session_id: str | None = Header(default=None),
 ):
     """FR-7.4: award MVP (match must be completed/locked). Initiator or approved scorer."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _require_scoring_rights(db, db_match, x_session_id, x_scoring_token)
@@ -2161,7 +2173,7 @@ async def award_mvp(
 @app.get("/matches/{match_id}/mvp", status_code=status.HTTP_200_OK)
 async def get_mvp(match_id: str, db: Session = Depends(get_db)):
     """FR-7.5: public view of the awarded MVP."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     mvp = db.query(MVP).filter(MVP.match_id == match_id).first()
@@ -2182,7 +2194,7 @@ async def get_mvp(match_id: str, db: Session = Depends(get_db)):
 @app.get("/matches/{match_id}/export/csv", status_code=status.HTTP_200_OK)
 async def export_csv(match_id: str, db: Session = Depends(get_db)):
     """FR-8.3: export the scorecard as CSV."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     import csv as _csv
@@ -2222,7 +2234,7 @@ async def set_manual_result(
 ):
     """FR-6.5: set a manual result type (draw/conceded/awarded/penalty_runs)
     with an optional note. Initiator-only. Overrides the auto-computed result."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     _initiator_or_403(db, db_match, x_scoring_token)
@@ -2399,7 +2411,7 @@ async def export_pdf(
     db: Session = Depends(get_db),
 ):
     """FR-8.4: export the match as a printable PDF scorecard."""
-    db_match = db.query(Match).filter(Match.id == match_id).first()
+    db_match = resolve_match(db, match_id)
     if not db_match:
         raise HTTPException(status_code=404, detail="Match not found")
     pdf_bytes = _build_pdf_export(match_id, db)

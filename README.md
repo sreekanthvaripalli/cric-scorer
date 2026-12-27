@@ -66,7 +66,7 @@ All endpoints below use the direct base URL.
 | `GET` | `/health` | No | Returns `{"status": "ok"}` |
 | `POST` | `/matches` | No | Create match (`team_a_name`, `team_b_name`, `format`, `overs_per_innings`). Returns `match_id`, `scoring_token` |
 | `GET` | `/matches` | No | List all matches (HomePage) |
-| `GET` | `/matches/{id}` | No | Match detail (full state) |
+| `GET` | `/matches/{id}` | No | Match detail (full state). `id` can be the full UUID or the short 8-char match ID shown on the HomePage |
 | `GET` | `/matches/{id}/public` | No | Public match summary (watchers) |
 
 ### Players & Playing XI

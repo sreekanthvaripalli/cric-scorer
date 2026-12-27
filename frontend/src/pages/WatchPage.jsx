@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useParams, useNavigate, Link } from 'react-router-dom'
 import { api } from '../services/api.js'
 import { openMatchSocket } from '../services/ws.js'
 
@@ -7,6 +7,7 @@ const BOWLER_CREDITED_MODES = new Set(['bowled', 'caught', 'lbw', 'stumped', 'hi
 
 export default function WatchPage() {
   const { id } = useParams()
+  const navigate = useNavigate()
   const [match, setMatch] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -321,7 +322,7 @@ export default function WatchPage() {
           <button className="btn secondary" onClick={handleShare}>
             {copied ? 'Link Copied!' : 'Share Link'}
           </button>
-          <Link to={`/scorecard/${id}`} className="btn secondary">Scorecard</Link>
+          <Link to={`/scorecard/${match?.id || id}`} className="btn secondary">Scorecard</Link>
         </div>
       </div>
 
