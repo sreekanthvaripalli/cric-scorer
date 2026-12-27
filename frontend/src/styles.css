@@ -262,6 +262,100 @@ body {
   background: #fff;
 }
 
+.match-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.match-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.match-card-title {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.match-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.45rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.match-card-meta .sep {
+  color: #cbd5e1;
+}
+
+.match-card-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  color: var(--muted);
+  background: #f1f5f9;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+}
+
+.match-card-result {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #14532d;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+  padding: 0.35rem 0.6rem;
+}
+
+.match-card-mvp {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  align-self: flex-start;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: #9a3412;
+  background: #fff7ed;
+  border: 1px solid #fed7aa;
+  border-radius: 6px;
+  padding: 0.25rem 0.55rem;
+}
+
+.match-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 0.15rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--line);
+}
+
+.match-card-actions .btn {
+  min-width: 96px;
+}
+
+@media (max-width: 520px) {
+  .match-card-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .match-card-actions .btn {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
 .match-item {
   display: flex;
   justify-content: space-between;
@@ -276,15 +370,18 @@ body {
 }
 
 .badge {
-  display: inline-block;
-  padding: 0.15rem 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  padding: 0.18rem 0.55rem;
   border-radius: 999px;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   font-weight: 700;
   background: #e2e8f0;
   color: var(--ink);
   text-transform: uppercase;
   letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .badge.live {
@@ -798,5 +895,394 @@ table.stats tbody tr:last-child td {
 @media (max-width: 640px) {
   .xi-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ---- Scorecard (responsive web & mobile web layout) ---- */
+
+.sc-topbar {
+  align-items: center;
+  margin-bottom: 0.75rem;
+}
+
+.sc-topbar h1 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.sc-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  margin-bottom: 0.85rem;
+}
+
+.sc-match-body {
+  padding: 0.75rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.sc-match-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.sc-match-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-match-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.2rem 0.45rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.sc-meta-sep {
+  color: #cbd5e1;
+}
+
+.sc-match-result {
+  background: #e6f4f1;
+  border-top: 1px solid #cde7e1;
+  color: #0f5132;
+  font-size: 0.88rem;
+  font-weight: 700;
+  padding: 0.55rem 1rem;
+}
+
+.sc-innings-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  background: var(--accent);
+  color: var(--accent-ink);
+  padding: 0.7rem 1rem;
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+.sc-innings-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-team-short {
+  display: none;
+}
+
+.sc-innings-score {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.sc-innings-score span {
+  font-weight: 400;
+  opacity: 0.92;
+}
+
+.sc-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+  table-layout: fixed;
+}
+
+.sc-table th,
+.sc-table td {
+  padding: 0.62rem 0.65rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+
+.sc-table thead th {
+  background: #eceff1;
+  color: #475569;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-align: left;
+  border-bottom: 1px solid #dde3e8;
+}
+
+.sc-table th.num,
+.sc-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sc-table th:first-child,
+.sc-table td:first-child {
+  padding-left: 1rem;
+}
+
+.sc-table th:last-child,
+.sc-table td:last-child {
+  padding-right: 1rem;
+}
+
+.sc-batting-table .sc-stat-col {
+  width: 58px;
+}
+
+.sc-batting-table .sc-sr-col {
+  width: 78px;
+}
+
+.sc-bowling-table .sc-bowl-stat {
+  width: 54px;
+}
+
+.sc-bowling-table .sc-eco-col {
+  width: 74px;
+}
+
+.sc-batter-inner {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) 1fr;
+  gap: 0.75rem;
+  align-items: baseline;
+}
+
+.sc-player-name {
+  color: #1866db;
+  font-weight: 500;
+}
+
+.sc-dismissal {
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.sc-bold-stat {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sc-summary-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+}
+
+.sc-summary-label {
+  font-weight: 700;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.sc-summary-val {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.sc-summary-detail {
+  color: #334155;
+  font-weight: 400;
+}
+
+.sc-total-row {
+  background: #e6f4f1;
+  border-bottom-color: #cde7e1;
+}
+
+.sc-meta-row {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) 1fr;
+  gap: 0.75rem;
+  padding: 0.7rem 1rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+  line-height: 1.5;
+  align-items: start;
+}
+
+.sc-meta-label {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sc-meta-content {
+  color: var(--ink);
+}
+
+.sc-fow-text {
+  color: #334155;
+  font-size: 0.88rem;
+}
+
+.sc-bowling-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.sc-bowler-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sc-live-body {
+  padding: 0.85rem 1rem;
+}
+
+.sc-watch-bowling-table .sc-bowl-stat {
+  width: 58px;
+}
+
+@media (max-width: 640px) {
+  .sc-live-body {
+    padding: 0.7rem 0.75rem;
+  }
+
+  .sc-match-body {
+    padding: 0.65rem 0.75rem;
+  }
+
+  .sc-match-result {
+    padding: 0.5rem 0.75rem;
+    font-size: 0.85rem;
+  }
+
+  .scorecard-page {
+    padding: 0.6rem;
+  }
+
+  .sc-innings-bar {
+    padding: 0.65rem 0.75rem;
+    font-size: 0.96rem;
+  }
+
+  .sc-team-full {
+    display: none;
+  }
+
+  .sc-team-short {
+    display: inline;
+  }
+
+  .sc-table {
+    font-size: 0.86rem;
+  }
+
+  .sc-table th,
+  .sc-table td {
+    padding: 0.55rem 0.25rem;
+  }
+
+  .sc-table th:first-child,
+  .sc-table td:first-child {
+    padding-left: 0.7rem;
+  }
+
+  .sc-table th:last-child,
+  .sc-table td:last-child {
+    padding-right: 0.7rem;
+  }
+
+  .sc-table thead th {
+    font-size: 0.78rem;
+  }
+
+  .sc-batting-table .sc-stat-col {
+    width: 34px;
+  }
+
+  .sc-batting-table .sc-stat-col:nth-child(2),
+  .sc-batting-table .sc-stat-col:nth-child(3) {
+    width: 38px;
+  }
+
+  .sc-batting-table .sc-stat-col:nth-child(4),
+  .sc-batting-table .sc-stat-col:nth-child(5) {
+    width: 28px;
+  }
+
+  .sc-batting-table .sc-sr-col {
+    width: 62px;
+  }
+
+  .sc-bowling-table .sc-bowl-stat {
+    width: 30px;
+  }
+
+  .sc-bowling-table .sc-bowl-stat:nth-child(2),
+  .sc-bowling-table .sc-bowl-stat:nth-child(4) {
+    width: 36px;
+  }
+
+  .sc-bowling-table .sc-eco-col {
+    width: 58px;
+  }
+
+  .sc-watch-bowling-table .sc-bowl-stat {
+    width: 30px;
+  }
+
+  .sc-watch-bowling-table .sc-bowl-stat:nth-child(2) {
+    width: 36px;
+  }
+
+  .sc-watch-bowling-table .sc-bowl-stat:nth-child(3) {
+    width: 38px;
+  }
+
+  .sc-watch-bowling-table .sc-bowl-stat:nth-child(4),
+  .sc-watch-bowling-table .sc-bowl-stat:nth-child(5) {
+    width: 30px;
+  }
+
+  .sc-col-desktop {
+    display: none;
+  }
+
+  .sc-batter-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 0.12rem;
+  }
+
+  .sc-player-name {
+    font-size: 0.92rem;
+    line-height: 1.25;
+  }
+
+  .sc-dismissal {
+    font-size: 0.8rem;
+    line-height: 1.25;
+  }
+
+  .sc-summary-row {
+    padding: 0.6rem 0.75rem;
+    font-size: 0.86rem;
+  }
+
+  .sc-meta-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.65rem 0.75rem;
+    font-size: 0.86rem;
   }
 }

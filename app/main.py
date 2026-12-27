@@ -115,6 +115,7 @@ class MatchCreate(BaseModel):
     team_b_name: str = Field(..., min_length=1)
     format: str = Field(default="T20", pattern="^(T20|ODI|Test|Custom)$")
     overs_per_innings: int = Field(default=20, ge=0, le=500)
+    date: Optional[datetime] = None
 
 
 class PlayerCreate(BaseModel):
@@ -223,6 +224,16 @@ async def _auto_close_loop():
 @app.on_event("startup")
 async def _start_auto_close_task():
     asyncio.create_task(_auto_close_loop())
+    # Recompute MVP for any already-completed matches (idempotent).
+    try:
+        db = SessionLocal()
+        try:
+            for m in db.query(Match).filter(Match.status.in_(["completed", "locked"])).all():
+                _auto_award_mvp(db, m)
+        finally:
+            db.close()
+    except Exception:
+        pass
 
 
 def _match_to_dict(db: Session, match: Match) -> dict:
@@ -630,7 +641,8 @@ def _compute_match_result(db: Session, match: Match, innings_list: list[Innings]
     runs1 = inn1.total_runs or 0
     runs2 = inn2.total_runs or 0
     xi_size = _batting_xi_size(db, match, inn2.batting_team_id)
-    wickets_in_hand = max(0, (xi_size - 1) - (inn2.total_wickets or 0))
+    wickets_lost = inn2.total_wickets or 0
+    wickets_in_hand = max(0, (xi_size - 1) - wickets_lost)
     team_a_name = match.team_a_name or "Team A"
     team_b_name = match.team_b_name or "Team B"
     name_by_code = {"a": team_a_name, "b": team_b_name}
@@ -638,11 +650,8 @@ def _compute_match_result(db: Session, match: Match, innings_list: list[Innings]
     if runs2 >= runs1:
         if runs2 == runs1:
             return "Tie", 0
-        if wickets_in_hand > 0:
-            # Chasing team reached the target with wickets in hand -> won by wickets.
-            return f"{name_by_code.get(inn2.batting_team_id, inn2.batting_team_id)} won by {wickets_in_hand} wickets", wickets_in_hand
-        # Reached target only just (all out / last wicket) -> won by runs.
-        return f"{name_by_code.get(inn2.batting_team_id, inn2.batting_team_id)} won by {runs2 - runs1} runs", runs2 - runs1
+        # Chasing team reached/exceeded the target -> won by wickets (wickets still standing).
+        return f"{name_by_code.get(inn2.batting_team_id, inn2.batting_team_id)} won by {wickets_in_hand} wickets", wickets_in_hand
 
     # Chasing team fell short -> won by runs (whether all out or overs exhausted).
     return f"{name_by_code.get(inn1.batting_team_id, inn1.batting_team_id)} won by {runs1 - runs2} runs", runs1 - runs2
@@ -658,14 +667,14 @@ def _auto_award_mvp(db: Session, match: Match) -> None:
     )
     points: dict[int, int] = {}
     detail: dict[int, str] = {}
+    batter_runs: dict[int, int] = {}
+    batter_fours: dict[int, int] = {}
+    batter_sixes: dict[int, int] = {}
+    bowler_runs: dict[int, int] = {}
+    bowler_wkts: dict[int, int] = {}
+    bowler_extras: dict[int, int] = {}
     for inn in innings_list:
         balls = db_sorted_balls(inn)
-        batter_runs: dict[int, int] = {}
-        batter_fours: dict[int, int] = {}
-        batter_sixes: dict[int, int] = {}
-        bowler_runs: dict[int, int] = {}
-        bowler_wkts: dict[int, int] = {}
-        bowler_extras: dict[int, int] = {}
         for b in balls:
             if b.striker_id:
                 batter_runs[b.striker_id] = batter_runs.get(b.striker_id, 0) + b.runs_batter
@@ -715,6 +724,7 @@ def _auto_award_mvp(db: Session, match: Match) -> None:
             reason_summary=f"Auto: {best_reason}",
             awarded_by=match.initiator_session_id,
         ))
+    db.commit()
 
 
 def _maybe_complete_innings(db: Session, match: Match, innings: Innings, force: bool = False) -> bool:
@@ -917,6 +927,7 @@ async def list_matches(db: Session = Depends(get_db)):
                 "overs_per_innings": m.overs_per_innings,
                 "status": m.status,
                 "result": _title_case(m.result),
+                "date": m.date.isoformat() if m.date else m.created_at.isoformat() if m.created_at else None,
                 "created_at": m.created_at.isoformat() if m.created_at else None,
             }
             for m in matches
@@ -937,6 +948,7 @@ async def create_match(match: MatchCreate, db: Session = Depends(get_db)):
         team_b_name=match.team_b_name,
         format=match.format,
         overs_per_innings=match.overs_per_innings,
+        date=match.date or now,
         status="created",
         initiator_session_id=initiator_session_id,
         scoring_token=scoring_token,
@@ -2180,11 +2192,16 @@ async def get_mvp(match_id: str, db: Session = Depends(get_db)):
     if not mvp:
         return {"match_id": match_id, "mvp": None}
     player = db.query(Player).filter(Player.id == mvp.player_id).first()
+    team_name = None
+    if player:
+        team = db.query(Team).filter(Team.id == player.team_id).first()
+        team_name = _title_case(team.name) if team else None
     return {
         "match_id": match_id,
         "mvp": {
             "player_id": mvp.player_id,
-            "name": player.name if player else None,
+            "name": _title_case(player.name) if player else None,
+            "team_name": team_name,
             "points": mvp.points,
             "reason_summary": mvp.reason_summary,
         },

@@ -41,7 +41,19 @@ export default function HomePage() {
   async function loadMatches() {
     try {
       const data = await api.listMatches()
-      setMatches(data.matches || [])
+      const matches = data.matches || []
+      const mvpByMatch = await Promise.all(
+        matches.map(async (m) => {
+          try {
+            const mvp = await api.getMVP(m.id).catch(() => ({ mvp: null }))
+            return { matchId: m.id, mvp: mvp.mvp || null }
+          } catch {
+            return { matchId: m.id, mvp: null }
+          }
+        })
+      )
+      const mvpMap = Object.fromEntries(mvpByMatch.map((x) => [x.matchId, x.mvp]))
+      setMatches(matches.map((m) => ({ ...m, mvp: mvpMap[m.id] })))
     } catch (e) {
       setMatches([])
     } finally {
@@ -126,30 +138,61 @@ export default function HomePage() {
           <p className="muted">No matches yet. Create your first match above.</p>
         ) : (
           <ul className="list">
-            {matches.map((m) => (
-              <li key={m.id}>
-                <div className="match-item">
-                  <div>
-                    <strong>{m.team_a_name} vs {m.team_b_name}</strong>
-                    <div className="meta">
+            {matches.map((m) => {
+              const isDone = m.status === 'completed' || m.status === 'locked'
+              const isLive = m.status === 'in_progress'
+              const statusClass = isDone ? 'done' : isLive ? 'live' : ''
+              const statusLabel = isDone ? '✓ Completed' : isLive ? '● Live' : 'Setup'
+              const shortId = (m.short_id || m.id.slice(0, 8)).toUpperCase()
+              return (
+                <li key={m.id}>
+                  <div className="match-card">
+                    <div className="match-card-header">
+                      <span className="match-card-title">{m.team_a_name} vs {m.team_b_name}</span>
+                      <span className={`badge ${statusClass}`}>{statusLabel}</span>
+                    </div>
+
+                    <div className="match-card-meta">
                       <span className="badge">{m.format}</span>
-                      {' '}{m.overs_per_innings} ov{' '}
-                      <span className="badge" style={{ fontSize: '0.75rem' }}>ID: {m.short_id || m.id.slice(0, 8)}</span>
+                      <span>{m.overs_per_innings} ov</span>
+                      {m.date && (
+                        <>
+                          <span className="sep" aria-hidden="true">·</span>
+                          <span>{new Date(m.date).toLocaleDateString()}</span>
+                        </>
+                      )}
+                      <span className="sep" aria-hidden="true">·</span>
+                      <span className="match-card-id">#{shortId}</span>
+                    </div>
+
+                    {m.result && (
+                      <div className="match-card-result">{m.result}</div>
+                    )}
+
+                    {isDone && m.mvp && (
+                      <div className="match-card-mvp">
+                        <span aria-hidden="true">🏆</span>
+                        <span>
+                          MVP: <strong>{m.mvp.name || `Player ${m.mvp.player_id}`}</strong>
+                          {m.mvp.team_name ? ` (${m.mvp.team_name})` : ''} · {m.mvp.points} pts
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="match-card-actions">
+                      <Link to={`/watch/${m.id}`} className="btn secondary small">Watch</Link>
+                      {isLive ? (
+                        <Link to={`/match/${m.id}`} className="btn small">Score</Link>
+                      ) : isDone ? (
+                        <Link to={`/scorecard/${m.id}`} className="btn small">Scorecard</Link>
+                      ) : (
+                        <Link to={`/match-setup/${m.id}`} className="btn small">Setup</Link>
+                      )}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
-                    <Link to={`/watch/${m.id}`} className="btn secondary small">Watch</Link>
-                    {m.status === 'in_progress' ? (
-                      <Link to={`/match/${m.id}`} className="btn small">Score</Link>
-                    ) : m.status === 'completed' || m.status === 'locked' ? (
-                      <Link to={`/scorecard/${m.id}`} className="btn secondary small">Scorecard</Link>
-                    ) : (
-                      <Link to={`/match-setup/${m.id}`} className="btn small">Setup</Link>
-                    )}
-                  </div>
-                </div>
-              </li>
-            ))}
+                </li>
+              )
+            })}
           </ul>
         )}
       </div>
@@ -176,7 +219,7 @@ export default function HomePage() {
 function WatchById({ navigate }) {
   const [id, setId] = useState('')
   return (
-    <div className="row">
+    <div className="row add-player-row">
       <div className="field" style={{ flex: 1 }}>
         <input value={id} onChange={(e) => setId(e.target.value.trim())} placeholder="Enter Match ID" />
       </div>
